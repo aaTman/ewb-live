@@ -398,3 +398,136 @@ def test_real_store_read_if_present():
     it = M.list_inits(TEST_MODEL)[-1]
     v = ds["t2"].sel(init_time=it, lead_time=pd.Timedelta(hours=0)).compute()
     assert v.shape == (721, 1440)
+
+
+# ------------------------------------------------- codec-level drift (2026-12) ---
+# CIRA re-encoded the archive with zlib level 1 (was 4) from ~2026-11-29, and
+# re-uploaded old inits the same way. virtualizarr refuses to concatenate or append
+# arrays whose codec lists differ, so every store update since then crashed and the
+# weekly cycle aborted at step 1. Zlib decoding ignores the level, so the store
+# may declare one level for both.
+
+def _fake_vds(model: str, init: dt.datetime, level: int, elementsize: int = 4):
+    """One offline virtual init: a (1, 2) float32 var whose refs point into the bucket."""
+    import xarray as xr
+    from virtualizarr.manifests import ChunkManifest, ManifestArray
+    from virtualizarr.manifests.utils import create_v3_array_metadata
+
+    md = create_v3_array_metadata(
+        shape=(1, 2), data_type=np.dtype("float32"), chunk_shape=(1, 2),
+        codecs=[{"name": "numcodecs.shuffle", "configuration": {"elementsize": elementsize}},
+                {"name": "numcodecs.zlib", "configuration": {"level": level}}])
+    url = f"{C.BUCKET_URI}/{model}/{init:%Y/%m%d}/{model}_{init:%Y%m%d%H}_f000_f006_06.nc"
+    ma = ManifestArray(metadata=md, chunkmanifest=ChunkManifest(
+        {"0.0": {"path": url, "offset": 0, "length": 8}}))
+    vds = xr.Dataset(
+        {"t2": (("init_time", "lead_time"), ma)},
+        coords={"init_time": np.array([np.datetime64(init, "ns")]),
+                "lead_time": np.array([0, 6], dtype="timedelta64[h]")})
+    vds.attrs["cira_object"] = url
+    vds.attrs["layout_signature"] = M.layout_signature(vds)
+    return vds
+
+
+def _levels(ds) -> set:
+    return {c.codec_config["level"] for c in ds["t2"].data.metadata.codecs
+            if getattr(c, "codec_name", "") == "numcodecs.zlib"}
+
+
+def test_layout_signature_ignores_zlib_level():
+    """A level change is not a layout change: it must not split eras."""
+    pytest.importorskip("virtualizarr")
+    t = dt.datetime(2026, 12, 1)
+    assert (M.layout_signature(_fake_vds("X", t, 4))
+            == M.layout_signature(_fake_vds("X", t, 1)))
+
+
+def test_combine_accepts_zlib_level_drift():
+    pytest.importorskip("virtualizarr")
+    a = _fake_vds("X", dt.datetime(2026, 11, 28), 4)
+    b = _fake_vds("X", dt.datetime(2026, 12, 1), 1)
+    ds = M._combine([a, b])
+    assert ds.sizes["init_time"] == 2
+    assert _levels(ds) == {4}            # first file's codecs win when no reference
+    paths = ds["t2"].data.manifest.dict()
+    assert {v["path"] for v in paths.values()} == {a.attrs["cira_object"], b.attrs["cira_object"]}
+
+
+def test_combine_uses_reference_codecs_for_append():
+    """Appending level-1 files into a stored level-4 group must declare level 4."""
+    pytest.importorskip("virtualizarr")
+    ref = {"t2": _fake_vds("X", dt.datetime(2026, 1, 1), 4)["t2"].data.metadata.codecs}
+    ds = M._combine([_fake_vds("X", dt.datetime(2026, 12, 1), 1),
+                     _fake_vds("X", dt.datetime(2026, 12, 2), 1)], reference=ref)
+    assert _levels(ds) == {4}
+
+
+def test_combine_still_refuses_a_real_codec_change():
+    """Only decode-irrelevant parameters are harmonised; a shuffle width change is real."""
+    pytest.importorskip("virtualizarr")
+    a = _fake_vds("X", dt.datetime(2026, 11, 28), 4, elementsize=4)
+    b = _fake_vds("X", dt.datetime(2026, 12, 1), 1, elementsize=8)
+    with pytest.raises(NotImplementedError):
+        M._combine([a, b])
+
+
+def _offline_sync(monkeypatch, tmp_path, specs: dict, fresh: bool, path=None):
+    """Run sync() against a local repo with virtual_init faked (no network).
+
+    ``specs`` maps (model, init) to a zlib level, or to (level, shuffle elementsize)."""
+    inv: dict = {}
+    for model, init in specs:
+        fn = f"{model}_{init:%Y%m%d%H}_f000_f006_06.nc"
+        inv.setdefault(model, {}).setdefault(f"{init:%Y-%m-%d}", []).append(fn)
+
+    def fake(url: str, init: dt.datetime):
+        model = url.rsplit("/", 1)[1].split("_2")[0]
+        spec = specs[(model, init)]
+        level, width = spec if isinstance(spec, tuple) else (spec, 4)
+        return _fake_vds(model, init, level, elementsize=width)
+
+    monkeypatch.setattr(M, "virtual_init", fake)
+    path = path or str(tmp_path / "repo")
+    return M.sync(inv=inv, fresh=fresh, path=path, workers=1, verbose=False), path
+
+
+def test_sync_survives_zlib_level_drift(monkeypatch, tmp_path):
+    """Build at level 4, then update with level-1 new inits and a level-1 re-upload of
+    an interior init (the 2026-12 failure: 'rewrite' mixes levels)."""
+    pytest.importorskip("icechunk")
+    d = dt.datetime
+    s, path = _offline_sync(monkeypatch, tmp_path, {
+        ("AAAA_v100_IFS", d(2026, 11, 26)): 4,
+        ("AAAA_v100_IFS", d(2026, 11, 28)): 4,
+        ("BBBB_v100_IFS", d(2026, 11, 26)): 4,
+    }, fresh=True)
+    assert s["commit"]
+    s, _ = _offline_sync(monkeypatch, tmp_path, {
+        ("AAAA_v100_IFS", d(2026, 11, 26)): 4,
+        ("AAAA_v100_IFS", d(2026, 11, 27)): 1,   # interior re-upload -> rewrite
+        ("AAAA_v100_IFS", d(2026, 11, 28)): 4,
+        ("AAAA_v100_IFS", d(2026, 12, 1)): 1,
+        ("BBBB_v100_IFS", d(2026, 11, 26)): 4,
+        ("BBBB_v100_IFS", d(2026, 12, 1)): 1,    # plain append into a level-4 group
+    }, fresh=False, path=path)
+    assert s["commit"]
+    assert len(M.list_inits("AAAA_v100_IFS", path=path)) == 4
+    assert len(M.list_inits("BBBB_v100_IFS", path=path)) == 2
+
+
+def test_sync_isolates_a_model_whose_era_cannot_combine(monkeypatch, tmp_path):
+    """One model with a real codec clash is refused; the other models still commit."""
+    pytest.importorskip("icechunk")
+    d = dt.datetime
+    base = {("AAAA_v100_IFS", d(2026, 11, 26)): 4, ("BBBB_v100_IFS", d(2026, 11, 26)): 4}
+    _, path = _offline_sync(monkeypatch, tmp_path, base, fresh=True)
+    s, _ = _offline_sync(monkeypatch, tmp_path, {
+        **base,
+        ("AAAA_v100_IFS", d(2026, 12, 1)): 4,
+        ("AAAA_v100_IFS", d(2026, 12, 2)): (4, 8),   # shuffle width change: a real clash
+        ("BBBB_v100_IFS", d(2026, 12, 1)): 4,
+    }, fresh=False, path=path)
+    assert s["commit"]
+    assert len(M.list_inits("AAAA_v100_IFS", path=path)) == 1
+    assert len(M.list_inits("BBBB_v100_IFS", path=path)) == 2
+    assert {r["url"].rsplit("/", 1)[1][:13] for r in s["refused"]} == {"AAAA_v100_IFS"}
