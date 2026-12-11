@@ -261,6 +261,15 @@ snapshot to data/results/history/<YYYY-WW>/ so week-over-week changes are viewab
 meta.json gains: `cycle: "weekly"`, `week` (ISO year-week), `next_update` (UTC ISO).
 Entry point: `python -m ewb_live.weekly` (orchestrates steps 1–5, logs to logs/weekly-<date>.log,
 non-zero exit on failure, safe to re-run).
+- **Store step is not fatal (2026-12-11).** A failed `mlwp_icechunk update` is logged and the cycle
+  goes on with the last committed store snapshot (detection needs no forecasts). The run then exits
+  2 (`EXIT_DEGRADED`: published, one step degraded) instead of 0. Before this, one store crash
+  (CIRA's zlib level change, 2026-11-29) skipped detection and publishing for W49 and W50.
+- **Run-status flag file:** `data/weekly_status.json` (outside the served tree) holds `status`
+  (`running` | `complete` | `degraded` | `failed`), `complete` (true only once the week is
+  published), the current `step`, `degraded[]`, `error`, `exit_code`, `pid`, `started`,
+  `updated` and `finished`. Monitors read this file. A `running` file whose `pid` is gone means
+  the run was killed (OOM, timeout, reboot).
 
 ### 6. Results store — versioned Icechunk repo (`ewb_live/stores/results_icechunk.py`)
 Replaces "dump `data/results/*.json` at the end of the run". Rollout is phased; this section is the
