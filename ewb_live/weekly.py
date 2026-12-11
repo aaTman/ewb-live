@@ -8,7 +8,9 @@ newly available forecasts (pipeline.run is incremental), (4) atomic rewrite of
 data/results/*.json, (5) snapshot to data/results/history/<YYYY-WW>/.
 
 meta.json gains cycle/week/next_update. Logs to logs/weekly-<date>.log, exits
-non-zero on failure, safe to re-run.
+non-zero on failure (2 = published with a degraded step, e.g. the store update),
+safe to re-run. Progress and the final outcome go to ``STATUS``
+(data/weekly_status.json): ``complete`` is true once the week is published.
 """
 
 from __future__ import annotations
@@ -29,6 +31,10 @@ logger = logging.getLogger("ewb_live.weekly")
 RESULTS = Path("data/results")
 HISTORY = RESULTS / "history"
 LOGS = Path("logs")
+#: run-status flag file for monitors; outside the served tree (data/results is public)
+STATUS = Path(os.environ.get("EWB_LIVE_WEEKLY_STATUS", "data/weekly_status.json"))
+#: exit code of a run that published but had a degraded step (e.g. the store update)
+EXIT_DEGRADED = 2
 
 
 def _iso_week(now: dt.datetime) -> str:
@@ -45,6 +51,28 @@ def _next_update(now: dt.datetime) -> dt.datetime:
     if candidate <= now:
         candidate += dt.timedelta(days=7)
     return candidate
+
+
+def _now_iso() -> str:
+    return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+
+
+def write_status(doc: dict, **fields: object) -> dict:
+    """Merge ``fields`` into the run-status ``doc`` and write ``STATUS`` atomically.
+
+    ``doc["status"]`` is running | complete | degraded | failed; ``doc["complete"]``
+    is true only once the week is published. Never raises: a status write must not
+    stop the run.
+    """
+    doc.update(fields, updated=_now_iso())
+    try:
+        STATUS.parent.mkdir(parents=True, exist_ok=True)
+        tmp = STATUS.with_name(STATUS.name + ".tmp")
+        tmp.write_text(json.dumps(doc, indent=1))
+        os.replace(tmp, STATUS)
+    except OSError as exc:
+        logger.warning("weekly status write failed: %s", exc)
+    return doc
 
 
 # ------------------------------------------------------------- step 1 -------
@@ -175,147 +203,184 @@ def run(days: int = 90, jobs: int = 2, models: list[str] | None = None) -> int:
     os.environ.setdefault("EWB_LIVE_RUN_ID", f"{week}-{now:%Y%m%dT%H%M%SZ}")
     os.environ.setdefault("EWB_LIVE_RUN_WINDOW_END", str(now.date()))   # a 14 h run crosses midnight
 
+    status = {"week": week, "run_id": os.environ["EWB_LIVE_RUN_ID"], "pid": os.getpid(),
+              "started": now.isoformat(), "log": str(log_path), "status": "running",
+              "complete": False, "step": "start", "degraded": [], "error": None,
+              "exit_code": None, "finished": None}
+    write_status(status)
     try:
-        # 1. forecast source update (skips cleanly when mlwp_icechunk absent)
-        update_mlwp_icechunk()
-
-        # 1b. PARDIG-NRT daily flood cache (owner 2026-11-19: the flood lane's
-        # rain source, EWB_FLOOD_SOURCE=pardig default). Streaming anonymous
-        # fetch, incremental (only days not already cached); non-fatal: the
-        # flood lane treats uncached days as absent, and IMERG remains the
-        # selectable fallback (EWB_FLOOD_SOURCE=imerg).
-        if importlib.util.find_spec("ewb_live.sources.pardig") is None:
-            logger.info("ewb_live.sources.pardig not present; skipping PARDIG build step")
-        else:
-            try:
-                proc = subprocess.run(
-                    [sys.executable, "-m", "ewb_live.sources.pardig", "--days", "96"],
-                    check=False, timeout=2 * 3600)
-                logger.info("ewb_live.sources.pardig exited %d", proc.returncode)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                logger.warning("PARDIG build step failed (non-fatal): %s", exc)
-
-        # 2-4. detect + incremental eval + atomic results write
-        from ewb_live import pipeline
-
-        rc = pipeline.run(days=days, models=models, jobs=jobs)
-        if rc != 0:
-            logger.error("pipeline.run exited %d", rc)
-            return rc
-
-        # 4b. public leak gate (owner rule 2026-11-08) BEFORE meta-augment /
-        # history snapshot / viz: on a hit, quarantine flagged files out of
-        # the served tree so the gate failure actually removes the leak
-        # (ponytail 2026-11-08: a post-publish-only check left leaked files
-        # served AND copied into history/)
-        if not _leak_gate("post-scoring"):
-            return 1
-
-        # 5. meta cycle fields + history snapshot
-        _augment_meta(week, now)
-        snapshot(week)
-
-        # 6. dashboard per-event viz assets (design team; non-fatal —
-        # a viz failure must not fail the weekly cycle). Cold-cache build
-        # is network-heavy (~30-60 min), warm runs take minutes; idempotent,
-        # skips events whose asset is at the current schema AND still matches
-        # the event's window/box (the ongoing-event rebuild, review #1). A
-        # soft time budget (margin under the step timeout) stops starting new
-        # event builds so the global steps still run this pass; the skipped
-        # ids are logged and the next weekly run resumes them (round-4). The
-        # margin must outlast one in-flight build (longest logged: 1,042 s).
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-m", "ewb_live.viz", "--all",
-                 "--time-budget-s", "3900"],
-                timeout=5400,
-            )
-            logger.info("ewb_live.viz --all exited %d", proc.returncode)
-        except Exception as exc:  # noqa: BLE001 — viz is best-effort
-            logger.warning("ewb_live.viz step failed (non-fatal): %s", exc)
-
-        # 6b. global raw-exceedance frames (design's raw map, briefs/
-        # raw_exceedance_map.md): per-6h heat/freeze/AR bitmasks under
-        # data/results/raw_exceedance/, incremental (only new frames).
-        # Non-fatal like viz; skipped until design lands the builder.
-        if importlib.util.find_spec("ewb_live.viz.exceedance") is None:
-            logger.info("ewb_live.viz.exceedance not present; skipping raw-exceedance step")
-        else:
-            try:
-                proc = subprocess.run(
-                    [sys.executable, "-m", "ewb_live.viz.exceedance"],
-                    timeout=5400,
-                )
-                logger.info("ewb_live.viz.exceedance exited %d", proc.returncode)
-            except Exception as exc:  # noqa: BLE001 — best-effort like viz
-                logger.warning("ewb_live.viz.exceedance step failed (non-fatal): %s", exc)
-
-        # 6b2. flood lane daily raw-map frames (defect F0, ne-fix-flood): the
-        # union-rule exceedance footprint per UTC day (flood_<YYYYMMDD>.cls)
-        # + the additive 'flood' key in the exceedance index — MUST follow
-        # step 6b (it merges into that index). Non-fatal like the steps above.
-        if importlib.util.find_spec("ewb_live.viz.flood_frames") is None:
-            logger.info("ewb_live.viz.flood_frames not present; skipping flood-frames step")
-        else:
-            try:
-                proc = subprocess.run(
-                    [sys.executable, "-m", "ewb_live.viz.flood_frames"],
-                    timeout=3600,
-                )
-                logger.info("ewb_live.viz.flood_frames exited %d", proc.returncode)
-            except Exception as exc:  # noqa: BLE001 — best-effort like viz
-                logger.warning("ewb_live.viz.flood_frames step failed (non-fatal): %s", exc)
-
-        # 6c. regional scorecard refresh (regions lane): pipeline.run wrote
-        # scorecard_by_region.json BEFORE viz assets existed for newly detected
-        # events, so those fell back to the bbox-centroid rule. Re-run the regen
-        # now that viz (step 6) published the footprint masks, so the published
-        # numbers are footprint-based in the same cycle. Non-fatal: the file
-        # written in step 3 is already a valid (centroid-fallback) breakdown.
-        try:
-            proc = subprocess.run(
-                [sys.executable, "scripts/build_region_scores.py", "data/results"],
-                timeout=1800,
-            )
-            logger.info("build_region_scores exited %d", proc.returncode)
-        except Exception as exc:  # noqa: BLE001 — best-effort like viz
-            logger.warning("region scorecard refresh failed (non-fatal): %s", exc)
-
-        # 6d. tropical-cyclone wind field (briefs-new-events/tc_map.md): the ERA5
-        # 10 m wind envelopes the dashboard's TC layer shades under each storm's
-        # track, in data/results/tc_wind.json. The track LINES need no asset — the
-        # layer reads the best-track fixes the TC lane already publishes on each
-        # event (ev.track.fixes). The field stops with the storm: only the 6-hourly
-        # steps inside the event's own life window are read, so a dead storm has no
-        # cells at all (see ewb_live/viz/tc_wind.py's dissipation rule).
-        # Non-fatal like viz; the layer hides itself when the asset is absent.
-        if importlib.util.find_spec("ewb_live.viz.tc_wind") is None:
-            logger.info("ewb_live.viz.tc_wind not present; skipping TC wind step")
-        else:
-            try:
-                proc = subprocess.run(
-                    [sys.executable, "-m", "ewb_live.viz.tc_wind"],
-                    timeout=3600,
-                )
-                logger.info("ewb_live.viz.tc_wind exited %d", proc.returncode)
-            except Exception as exc:  # noqa: BLE001 — best-effort like viz
-                logger.warning("TC wind step failed (non-fatal): %s", exc)
-
-        # 6e. results store (SPEC §6 phase 2, dual-write): attach viz + run docs to the
-        # events the pipeline committed, then tag the week and move `main`. Non-fatal:
-        # the files above stay the source of truth until the server switches over.
-        _results_store_finish(days)
-
-        # 7. final public leak gate (re-check after meta/viz writes)
-        if not _leak_gate("post-publish"):
-            return 1
-        logger.info("public_scrub_check: CLEAN (post-publish)")
-    except Exception:  # noqa: BLE001 — SPEC: non-zero exit on failure
+        rc = run_cycle(status, week, now, days, jobs, models)
+    except Exception as exc:  # noqa: BLE001 — SPEC: non-zero exit on failure
         logger.exception("weekly run failed")
+        status["error"] = f"{type(exc).__name__}: {exc}"
+        rc = 1
+    if rc == 0 and status["degraded"]:
+        rc = EXIT_DEGRADED
+    published = rc in (0, EXIT_DEGRADED)
+    final = {"status": "complete" if rc == 0 else "degraded" if published else "failed",
+             "complete": published, "exit_code": rc, "finished": _now_iso()}
+    write_status(status, **final, **({"step": "done"} if published else {}))
+    if published:
+        logger.info("=== weekly run complete (log: %s)%s ===", log_path,
+                    f" degraded: {status['degraded']}" if status["degraded"] else "")
+    return rc
+
+
+def run_cycle(status: dict, week: str, now: dt.datetime, days: int, jobs: int,
+              models: list[str] | None) -> int:
+    """Steps 1-7 of the weekly cycle. Returns the exit code; ``status`` records progress."""
+    # 1. forecast source update (skips cleanly when mlwp_icechunk absent). Not fatal:
+    # detection needs no forecasts and scoring reads the last committed snapshot, so a
+    # store crash must not skip the week (2026-11-30 and 12-07 published nothing).
+    write_status(status, step="store")
+    try:
+        update_mlwp_icechunk()
+    except Exception as exc:  # noqa: BLE001 — recorded, and the run ends EXIT_DEGRADED
+        logger.error("mlwp store update failed; continuing on the last committed snapshot: %s", exc)
+        status["degraded"].append(f"mlwp_store: {exc}")
+
+    write_status(status, step="pardig")
+    # 1b. PARDIG-NRT daily flood cache (owner 2026-11-19: the flood lane's
+    # rain source, EWB_FLOOD_SOURCE=pardig default). Streaming anonymous
+    # fetch, incremental (only days not already cached); non-fatal: the
+    # flood lane treats uncached days as absent, and IMERG remains the
+    # selectable fallback (EWB_FLOOD_SOURCE=imerg).
+    if importlib.util.find_spec("ewb_live.sources.pardig") is None:
+        logger.info("ewb_live.sources.pardig not present; skipping PARDIG build step")
+    else:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "ewb_live.sources.pardig", "--days", "96"],
+                check=False, timeout=2 * 3600)
+            logger.info("ewb_live.sources.pardig exited %d", proc.returncode)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.warning("PARDIG build step failed (non-fatal): %s", exc)
+
+    # 2-4. detect + incremental eval + atomic results write
+    write_status(status, step="pipeline")
+    from ewb_live import pipeline
+
+    rc = pipeline.run(days=days, models=models, jobs=jobs)
+    if rc != 0:
+        logger.error("pipeline.run exited %d", rc)
+        status["error"] = f"pipeline.run exited {rc}"
+        return rc
+
+    # 4b. public leak gate (owner rule 2026-11-08) BEFORE meta-augment /
+    # history snapshot / viz: on a hit, quarantine flagged files out of
+    # the served tree so the gate failure actually removes the leak
+    # (ponytail 2026-11-08: a post-publish-only check left leaked files
+    # served AND copied into history/)
+    write_status(status, step="leak_gate")
+    if not _leak_gate("post-scoring"):
+        status["error"] = "public leak gate failed (post-scoring)"
         return 1
 
-    logger.info("=== weekly run complete (log: %s) ===", log_path)
+    # 5. meta cycle fields + history snapshot
+    write_status(status, step="snapshot")
+    _augment_meta(week, now)
+    snapshot(week)
+    write_status(status, step="viz")
+
+    # 6. dashboard per-event viz assets (design team; non-fatal —
+    # a viz failure must not fail the weekly cycle). Cold-cache build
+    # is network-heavy (~30-60 min), warm runs take minutes; idempotent,
+    # skips events whose asset is at the current schema AND still matches
+    # the event's window/box (the ongoing-event rebuild, review #1). A
+    # soft time budget (margin under the step timeout) stops starting new
+    # event builds so the global steps still run this pass; the skipped
+    # ids are logged and the next weekly run resumes them (round-4). The
+    # margin must outlast one in-flight build (longest logged: 1,042 s).
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "ewb_live.viz", "--all",
+             "--time-budget-s", "3900"],
+            timeout=5400,
+        )
+        logger.info("ewb_live.viz --all exited %d", proc.returncode)
+    except Exception as exc:  # noqa: BLE001 — viz is best-effort
+        logger.warning("ewb_live.viz step failed (non-fatal): %s", exc)
+
+    # 6b. global raw-exceedance frames (design's raw map, briefs/
+    # raw_exceedance_map.md): per-6h heat/freeze/AR bitmasks under
+    # data/results/raw_exceedance/, incremental (only new frames).
+    # Non-fatal like viz; skipped until design lands the builder.
+    if importlib.util.find_spec("ewb_live.viz.exceedance") is None:
+        logger.info("ewb_live.viz.exceedance not present; skipping raw-exceedance step")
+    else:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "ewb_live.viz.exceedance"],
+                timeout=5400,
+            )
+            logger.info("ewb_live.viz.exceedance exited %d", proc.returncode)
+        except Exception as exc:  # noqa: BLE001 — best-effort like viz
+            logger.warning("ewb_live.viz.exceedance step failed (non-fatal): %s", exc)
+
+    # 6b2. flood lane daily raw-map frames (defect F0, ne-fix-flood): the
+    # union-rule exceedance footprint per UTC day (flood_<YYYYMMDD>.cls)
+    # + the additive 'flood' key in the exceedance index — MUST follow
+    # step 6b (it merges into that index). Non-fatal like the steps above.
+    if importlib.util.find_spec("ewb_live.viz.flood_frames") is None:
+        logger.info("ewb_live.viz.flood_frames not present; skipping flood-frames step")
+    else:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "ewb_live.viz.flood_frames"],
+                timeout=3600,
+            )
+            logger.info("ewb_live.viz.flood_frames exited %d", proc.returncode)
+        except Exception as exc:  # noqa: BLE001 — best-effort like viz
+            logger.warning("ewb_live.viz.flood_frames step failed (non-fatal): %s", exc)
+
+    # 6c. regional scorecard refresh (regions lane): pipeline.run wrote
+    # scorecard_by_region.json BEFORE viz assets existed for newly detected
+    # events, so those fell back to the bbox-centroid rule. Re-run the regen
+    # now that viz (step 6) published the footprint masks, so the published
+    # numbers are footprint-based in the same cycle. Non-fatal: the file
+    # written in step 3 is already a valid (centroid-fallback) breakdown.
+    try:
+        proc = subprocess.run(
+            [sys.executable, "scripts/build_region_scores.py", "data/results"],
+            timeout=1800,
+        )
+        logger.info("build_region_scores exited %d", proc.returncode)
+    except Exception as exc:  # noqa: BLE001 — best-effort like viz
+        logger.warning("region scorecard refresh failed (non-fatal): %s", exc)
+
+    # 6d. tropical-cyclone wind field (briefs-new-events/tc_map.md): the ERA5
+    # 10 m wind envelopes the dashboard's TC layer shades under each storm's
+    # track, in data/results/tc_wind.json. The track LINES need no asset — the
+    # layer reads the best-track fixes the TC lane already publishes on each
+    # event (ev.track.fixes). The field stops with the storm: only the 6-hourly
+    # steps inside the event's own life window are read, so a dead storm has no
+    # cells at all (see ewb_live/viz/tc_wind.py's dissipation rule).
+    # Non-fatal like viz; the layer hides itself when the asset is absent.
+    if importlib.util.find_spec("ewb_live.viz.tc_wind") is None:
+        logger.info("ewb_live.viz.tc_wind not present; skipping TC wind step")
+    else:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "ewb_live.viz.tc_wind"],
+                timeout=3600,
+            )
+            logger.info("ewb_live.viz.tc_wind exited %d", proc.returncode)
+        except Exception as exc:  # noqa: BLE001 — best-effort like viz
+            logger.warning("TC wind step failed (non-fatal): %s", exc)
+
+    # 6e. results store (SPEC §6 phase 2, dual-write): attach viz + run docs to the
+    # events the pipeline committed, then tag the week and move `main`. Non-fatal:
+    # the files above stay the source of truth until the server switches over.
+    _results_store_finish(days)
+
+    # 7. final public leak gate (re-check after meta/viz writes)
+    write_status(status, step="final_gate")
+    if not _leak_gate("post-publish"):
+        status["error"] = "public leak gate failed (post-publish)"
+        return 1
+    logger.info("public_scrub_check: CLEAN (post-publish)")
     return 0
+
 
 
 def _results_store_finish(days: int) -> None:

@@ -15,6 +15,10 @@ OOMPolicy=continue
 MemoryHigh=190G
 MemoryMax=215G
 WorkingDirectory=__REPO__
+# Store maintenance (snapshot expiry + GC) opens one file per manifest; at the
+# default 1024 it failed daily with 'Too many open files' (store_metrics.jsonl,
+# 2026-11-24 onward). The weekly inherits it for its store catch-up call.
+LimitNOFILE=65536
 Environment=EWB_LIVE_AR_JOBS=1
 ExecStart=__REPO__/.venv/bin/python -m ewb_live.weekly --jobs 2
 TimeoutStartSec=24h
