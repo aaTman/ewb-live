@@ -29,8 +29,8 @@ Legend: `[verified] ✅` = a tool or test checked it (the check is named). `[unv
 | An era that cannot be combined is refused; the other models still commit. Nothing is written before the refusal. | `test_sync_isolates_a_model_whose_era_cannot_combine` | [verified] ✅ pytest |
 | Weekly: a store failure is logged and recorded; the run continues on the last committed snapshot and exits 2 (`EXIT_DEGRADED`). | `tests/test_weekly.py` | [verified] ✅ pytest |
 | Weekly: `data/weekly_status.json` holds `status` (running, complete, degraded, failed), `complete` (true only after publish), `step`, `pid`, `error`. | `tests/test_weekly.py` | [verified] ✅ pytest |
-| `LimitNOFILE=65536` on the store and weekly units. | none (unit file) | [unverified] ⚠️ check `store_metrics.jsonl` after the next maintenance run |
-| Real-data check: the fixed update against a copy of the live store. | see section 5 | see section 5 |
+| `LimitNOFILE=65536` on the store and weekly units. | maintenance on the store copy (section 5) | [verified] ✅ |
+| Real-data check: the fixed update against a copy of the live store. | section 5 | [verified] ✅ |
 
 Full offline suite on the branch: 935 passed, 3 skipped. [verified] ✅ `pytest -m "not network and not e2e"`
 
@@ -102,7 +102,10 @@ Checker scripts: `workspaces/ewb-live/weekly-monitor-20261211/check_{temp,overla
 
 ## 5. Real-data verification and the monitored run
 
-Filled in after the run. See section 6.
+- The fixed `update` ran against a copy of the live store on the box (`/opt/ewb-live/worktrees/weekly-unblock`, 2026-12-11 13:14–15:05 UTC). All 8 models committed (16 era groups, 30,203 inits, commit `57AQ8K6DHTW5D86TV2N0`), 13 corrupt upstream files were skipped (HDF5 checksum errors), 0 eras refused, 1.8 h. [verified] ✅ `logs/storetest.log`
+- Maintenance ran clean with `LimitNOFILE=65536` (17 snapshots expired, 0.42 GB freed). [verified] ✅ `store_metrics.jsonl` of the copy
+- Store reads equal direct netCDF reads, bit for bit, for 12 variable/init pairs: new level-1 inits (GRAP_v100_GFS 2026-12-08 12Z, PANG_v100_GFS 2026-12-05 12Z), an old level-4 init (GRAP_v100_IFS 2026-11-26 12Z) and a level-1 re-upload (AURO_v100_GFS 2025-01-01 00Z). [verified] ✅ `check_decode.py`
+- The monitored weekly run: see section 6.
 
 ## 6. Run log
 
