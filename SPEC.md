@@ -270,6 +270,13 @@ non-zero exit on failure, safe to re-run).
   published), the current `step`, `degraded[]`, `error`, `exit_code`, `pid`, `started`,
   `updated` and `finished`. Monitors read this file. A `running` file whose `pid` is gone means
   the run was killed (OOM, timeout, reboot).
+- **Map catch-up (2026-12-12).** The weekly's viz step stops starting map builds after 3,900 s,
+  so the week publishes on time. Builds run one at a time. Flood maps take seconds; heat, freeze,
+  cold snap and AR maps take 1 to 11 minutes. A week with many new events therefore left maps
+  unbuilt until the next weekly (W48: 73 skipped, W50: 48). Flood maps now build first.
+  `ewb-live-viz.service` (`python -m ewb_live.viz --all`, no budget, then the leak gate) builds
+  the rest. It starts when the weekly unit succeeds (`OnSuccess=`) and daily at 06:30 UTC.
+  serve.py answers 204 for an unbuilt `viz.json`; the dashboard reads that as "not built yet".
 
 ### 6. Results store — versioned Icechunk repo (`ewb_live/stores/results_icechunk.py`)
 Replaces "dump `data/results/*.json` at the end of the run". Rollout is phased; this section is the
