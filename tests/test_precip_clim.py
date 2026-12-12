@@ -93,15 +93,18 @@ def built(tmp_path_factory):
                 / np.timedelta64(1, "D"))
         return d[k].copy()
 
-    real = (pc.source_grid, pc.daily_field, pc.MIN_FREE_GB)
+    real = (pc.source_grid, pc.daily_field, pc.MIN_FREE_GB, pc.MIN_MEM_MARGIN_GB)
     pc.source_grid, pc.daily_field = fake_source_grid, fake_daily_field
+    # the live-box guards size the real build; this one is a few MB, and the
+    # 8 GB CI runner has less RAM than the 25 GB margin (2026-12-12)
     pc.MIN_FREE_GB = 0.001
+    pc.MIN_MEM_MARGIN_GB = 0.0
     try:
         summary = pc.build(cfg, workers=1, threads=3, nlat_pass=1,
                            keep_scratch=True)
         yield cfg, d, summary
     finally:
-        pc.source_grid, pc.daily_field, pc.MIN_FREE_GB = real
+        pc.source_grid, pc.daily_field, pc.MIN_FREE_GB, pc.MIN_MEM_MARGIN_GB = real
 
 
 # --------------------------------------------------------------------------
