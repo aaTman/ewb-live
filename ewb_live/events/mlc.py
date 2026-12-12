@@ -533,7 +533,8 @@ def scan_mlc_events(
             from ..sources import mlc_era5
 
             times, mslp, lats, lons = mlc_era5.read_mslp_window(t0, t1)
-            if orography is None:
+            # an uncached orography read peaks at ~17 GB: only when there are frames to screen
+            if orography is None and len(times) and mslp.size:
                 orography = mlc_era5.load_orography()
         except Exception as exc:  # noqa: BLE001 - fail soft, like the exceedance lane
             logger.warning("midlat_cyclone: ERA5 read failed (%s) — no events", exc)
