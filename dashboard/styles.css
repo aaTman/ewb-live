@@ -1213,7 +1213,7 @@ nav.controls .dd .dd-body {
    group. The NAME is a label so the checkbox is the on/off target; the ramp is a
    gradient bar between the min and max counts printed either side (the scale
    rescales per view, so the numbers ARE the legend). Only the minimum input and
-   the bar need rules — everything else rides the existing legend grid. */
+   the bar need rules; everything else rides the existing legend grid. */
 .lg-group .lg-name input[type="checkbox"] { margin: 0 4px 0 0; vertical-align: -1px;
   accent-color: var(--matte-black); }
 .dens-stops { align-items: center; gap: 5px; }

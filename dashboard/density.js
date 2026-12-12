@@ -1,14 +1,15 @@
 /* ==========================================================================
-   dashboard/density.js — event-density grid maths for the merged map.
+   dashboard/density.js: event-density grid maths for the merged map.
 
    PURE: no DOM, no d3, no fetch. It turns the page's event list into a
    per-cell count ("how many events of this tab cover this cell"), which
    mergedmap.js paints as a colour ramp under the event boxes and the legend
-   scales. The map keeps its own view state; this file only answers two
-   questions: how many events per cell, and what min/max the ramp needs.
+   scales. The map keeps its own view state; this file only answers three
+   questions: how many events per cell, what min/max the ramp needs, and when
+   a cached grid is still valid.
 
    A count comes from an event's BOUNDING BOX, not its exact footprint, so a
-   big box over-counts around its edges — the ramp is a "where is the action"
+   big box over-counts around its edges. The ramp is a "where is the action"
    guide, not a measurement. Bboxes that wrap the dateline count both halves
    and never the middle of the map (same rule as the boxes overlay).
 
@@ -92,7 +93,27 @@
     return { min: Math.min(Math.max(want, 1), max), max };
   }
 
-  const api = { countGrid, scaleOf };
+  /**
+   * Cache key for a counted grid: it changes exactly when the counts can.
+   *
+   * The counts move with the tab, the Region view and the published event
+   * list, never with the frame or the play head. The list is identified by
+   * its window and its length, so a reloaded timeline with a new window or a
+   * different number of events is counted again.
+   *
+   * @param {string} tab Page tab (`all` or an event type).
+   * @param {string} regionKey Region view key (`world` when none).
+   * @param {{window: ?{start: string, end: string}, events: Array}} tl
+   *     The loaded global timeline.
+   * @returns {string} Key; equal keys mean the cached grid is still valid.
+   */
+  function viewKey(tab, regionKey, tl) {
+    const w = (tl && tl.window) || {};
+    const n = tl && Array.isArray(tl.events) ? tl.events.length : 0;
+    return [tab, regionKey, w.start || '', w.end || '', n].join('|');
+  }
+
+  const api = { countGrid, scaleOf, viewKey };
   if (typeof window !== 'undefined') window.EwbDensity = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();
