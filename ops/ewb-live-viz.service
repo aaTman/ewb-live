@@ -1,0 +1,23 @@
+[Unit]
+Description=EWB Live per-event map catch-up (ewb_live.viz --all, no time budget)
+# The weekly's viz step stops starting map builds after 3900 s so the week
+# publishes on time. Builds run one at a time and heat/freeze/cold-snap/AR maps
+# take 1-11 min each, so a week with many new events left maps unbuilt until
+# the next weekly (W48: 73 skipped, W50: 48). This unit builds the rest.
+# Started by ewb-live-weekly.service on success (OnSuccess=) and daily by
+# ewb-live-viz.timer (06:30 UTC) as the fallback. Idempotent: current assets
+# are skipped, and each viz.json is written to a temp file and renamed.
+
+[Service]
+Type=oneshot
+WorkingDirectory=__REPO__
+MemoryHigh=190G
+MemoryMax=215G
+LimitNOFILE=65536
+ExecStart=__REPO__/.venv/bin/python -m ewb_live.viz --all
+# Public leak gate on the served tree after the new assets land (owner rule
+# 2026-11-08). A hit fails this unit; the next weekly's gate quarantines it.
+ExecStartPost=/bin/bash __REPO__/scripts/public_scrub_check.sh
+TimeoutStartSec=8h
+StandardOutput=append:__REPO__/logs/viz.log
+StandardError=append:__REPO__/logs/viz.log

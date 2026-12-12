@@ -289,7 +289,8 @@ def run_cycle(status: dict, week: str, now: dt.datetime, days: int, jobs: int,
     # the event's window/box (the ongoing-event rebuild, review #1). A
     # soft time budget (margin under the step timeout) stops starting new
     # event builds so the global steps still run this pass; the skipped
-    # ids are logged and the next weekly run resumes them (round-4). The
+    # ids are logged and ewb-live-viz.service (started when this unit
+    # succeeds, and daily) builds them after the publish (round-4). The
     # margin must outlast one in-flight build (longest logged: 1,042 s).
     try:
         proc = subprocess.run(

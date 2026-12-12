@@ -204,3 +204,16 @@ def test_force_rebuilds_anyway(harness):
     viz_main.main(["--all"])
     viz_main.main(["--all", "--force"])
     assert len(built) == 2
+
+
+def test_flood_maps_build_first(harness):
+    """Flood maps take seconds; heat, freeze and AR maps take minutes.
+
+    Building floods first means the weekly's time budget never starves
+    them (W50: 14 flood maps skipped behind slow temperature builds).
+    """
+    built, write_events, _tmp = harness
+    flood = {**event("flood-1"), "event_type": "flood"}
+    write_events([event("heat-1"), flood, event("heat-2")])
+    assert viz_main.main(["--all"]) == 0
+    assert built == ["flood-1", "heat-1", "heat-2"]

@@ -4,7 +4,7 @@
  * the base overlay and every selected model stacks on it as its own layer
  * (briefs/event_view_overlay.md — one card per event with per-layer color /
  * opacity / visibility controls).
- *   EventViz.load(id) -> Promise<viz|null>   (silent 404 -> null)
+ *   EventViz.load(id) -> Promise<viz|null>   (silent 404/204 -> null)
  *   EventViz.render(host, viz, ev, opts)     (idempotent; re-call on theme flip)
  *     opts.models  optional array of model names (scorecard hint); overlay
  *                  mode ignores it for visibility — defaults are baseline
@@ -97,7 +97,9 @@
     // Ponytail 2026-11-08: null is reserved for "asset not built" (404);
     // malformed/parse/unpack failures surface distinctly so the UI can tell
     // the two apart, and thrown errors reach the caller's .catch.
-    if (!r.ok) return null;
+    // serve.py answers an unbuilt viz.json with 204 No Content (an "ok"
+    // status with an empty body): that is "not built", never "malformed".
+    if (r.status === 204 || !r.ok) return null;
     const j = await r.json();
     if (!j || (j.schema !== 1 && j.schema !== 2 && j.schema !== 3)) {
       return { __vizError: 'unrecognized viz format' };
