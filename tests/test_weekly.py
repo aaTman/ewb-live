@@ -42,10 +42,20 @@ def cycle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict:
     monkeypatch.setattr(
         weekly.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0)
     )
-    monkeypatch.setattr(weekly, "_leak_gate", lambda stage: True)
+    calls["order"] = []
+    calls["leak_at"] = None
+
+    def leak_gate(stage: str) -> bool:
+        calls["order"].append(f"gate:{stage}")
+        return stage != calls["leak_at"]
+
+    def store_finish(days: int) -> None:
+        calls["order"].append("results_store")
+
+    monkeypatch.setattr(weekly, "_leak_gate", leak_gate)
     monkeypatch.setattr(weekly, "_augment_meta", lambda week, now: None)
     monkeypatch.setattr(weekly, "snapshot", lambda week: tmp_path)
-    monkeypatch.setattr(weekly, "_results_store_finish", lambda days: None)
+    monkeypatch.setattr(weekly, "results_store_finish", store_finish)
     return calls
 
 
@@ -86,3 +96,15 @@ def test_pipeline_failure_marks_run_failed(cycle: dict) -> None:
 
 def test_status_file_is_outside_the_served_tree() -> None:
     assert weekly.RESULTS not in Path(weekly.STATUS).parents
+
+
+def test_results_store_publishes_only_after_a_clean_final_gate(cycle: dict) -> None:
+    """A tagged store snapshot cannot be quarantined, so the gate must run first."""
+    assert weekly.run() == 0
+    assert cycle["order"][-2:] == ["gate:post-publish", "results_store"]
+
+
+def test_results_store_is_not_published_when_the_final_gate_fails(cycle: dict) -> None:
+    cycle["leak_at"] = "post-publish"
+    assert weekly.run() == 1
+    assert "results_store" not in cycle["order"]

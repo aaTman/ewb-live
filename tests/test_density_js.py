@@ -156,3 +156,24 @@ def test_the_density_layer_takes_its_hue_from_a_token_not_a_literal() -> None:
 	assert "densTabToken" in block, "paintDensity must resolve the lane hue from a token"
 	for lit in re.findall(r"#[0-9a-fA-F]{3,6}\b", block):
 		raise AssertionError(f"paintDensity hard-codes {lit}; read a --series- token")
+
+
+def test_view_key_changes_with_the_event_list_and_window() -> None:
+	"""The cached grid is reused only while tab, region, window and events are unchanged.
+
+	The old key joined ``tl.window`` (an object) and always read "[object Object]".
+	"""
+	keys = _run_js(
+		"const w = { start: '2026-09-12', end: '2026-12-11' };"
+		"console.log(JSON.stringify(["
+		"D.viewKey('all', 'world', { window: w, events: [1, 2] }),"
+		"D.viewKey('all', 'world', { window: w, events: [1, 2, 3] }),"
+		"D.viewKey('all', 'world', { window: { start: '2026-09-13', end: '2026-12-12' }, events: [1, 2] }),"
+		"D.viewKey('heat_wave', 'world', { window: w, events: [1, 2] }),"
+		"D.viewKey('all', 'europe', { window: w, events: [1, 2] }),"
+		"D.viewKey('all', 'world', { window: w, events: [1, 2] })]));"
+	)
+	assert isinstance(keys, list)
+	assert len(set(keys[:5])) == 5
+	assert keys[0] == keys[5]
+	assert not any("object" in k for k in keys)

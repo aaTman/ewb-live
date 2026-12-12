@@ -588,7 +588,7 @@
      How many events of the page's current tab cover each map cell over the
      whole shown window (NOT just this frame: the answer is about the event
      list beside the map). It paints UNDER the raw layers because a bbox is not
-     evidence — a big box over-counts around its real footprint — and its top
+     evidence (a big box over-counts around its real footprint), and its top
      stop is the busiest cell in the current view, so the same colour means a
      different count per tab/region. That is why the legend prints min/max next
      to the ramp instead of a fixed scale. The grid maths is pure and lives in
@@ -614,8 +614,7 @@
      published event list, never with the frame or the play head. */
   function densView() {
     if (!tl || typeof window.EwbDensity === 'undefined') return null;
-    const key = [pageTab(), region ? region.key : 'world',
-                 tl.window || tl.events.length].join('|');
+    const key = window.EwbDensity.viewKey(pageTab(), region ? region.key : 'world', tl);
     if (key !== densKey || !densGrid) {
       densGrid = window.EwbDensity.countGrid(densEvents(), DENS_CELL);
       densKey = key;
@@ -1620,7 +1619,8 @@
     }
     /* The event-density layer's own group (density.js): toggle, the ramp with
        the min/max it means in THIS view, and the minimum-count input. It shows
-       whenever the event list exists, even with no raw asset on this site. */
+       only when the raw asset and the event list both exist: the layer paints
+       under the raw frame (paintFrame), so without raw there is nothing to toggle. */
     if (raw && tl) groups.push(densGroupHtml());
     /* TRACK lanes contribute their own groups (tracklayer.js): a lane only
        appears when it has published events, so the raster-only pages keep

@@ -1025,9 +1025,11 @@ def run(
     from ewb_live.results_sink import ResultsSink
     sink = ResultsSink.open(start, end)
 
-    def _write_outputs(frames: list) -> int:
+    def _write_outputs(frames: list, *, force_sync: bool = False) -> int:
         """Concat + (re)write scores/scorecard/meta atomically. Called
-        periodically during long runs so the dashboard updates progressively."""
+        periodically during long runs so the dashboard updates progressively.
+        ``force_sync`` bypasses the store sink's 30 s throttle: the retry and
+        terminal writes must reach the store even on an incomplete run."""
         nonlocal last_sig
         scores = (
             pd.concat([f for f in frames if len(f)], ignore_index=True)
@@ -1140,7 +1142,8 @@ def run(
         _atomic_write(RESULTS.parent / "perf.json",
                       lambda f: json.dump({"perf": perf_stats}, f, indent=1))
         if sink is not None:
-            sink.sync(events, scores[SCORE_COLUMNS], _public_pair_status(), force=complete)
+            sink.sync([_pub_event(e) for e in events], scores[SCORE_COLUMNS], _public_pair_status(),
+                      force=complete or force_sync)
         return len(scores)
 
     # Publish-on-start (stall postmortem 2026-11-07): make cached scores and
@@ -1340,7 +1343,7 @@ def run(
                 _collect(e, truth, out, tag)
                 _persist_pair_status()
                 try:
-                    _write_outputs(new_frames)
+                    _write_outputs(new_frames, force_sync=True)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("interim output write failed (retry): %s", exc)
                 _heartbeat(phase="retry", event=e.id, jobs_done=len(job_secs),
@@ -1416,7 +1419,7 @@ def run(
                     failed_after_retry.add(f"lane_{lane_key}")
         _persist_pair_status()
 
-    n_rows = _write_outputs(new_frames)
+    n_rows = _write_outputs(new_frames, force_sync=True)
     # "complete" must mean what meta says (orchestrator 2026-11-08): only
     # full_run_complete exits 0, otherwise systemd (Restart=on-failure) and
     # the retry re-enter run() instead of leaving a half-scored board.

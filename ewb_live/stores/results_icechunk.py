@@ -4,17 +4,19 @@ Replaces the "dump data/results/*.json at the end of the run" model (SPEC §6).
 Design notes live in SPEC §6; the short version:
 
 * Own repo (``EWB_RESULTS_REPO``, default ``data/icechunk-results``), separate from the
-  MLWP *reference* store (``stores/mlwp_icechunk``) — this one holds real data.
+  MLWP *reference* store (``stores/mlwp_icechunk``). This one holds real data.
 * Branch ``main`` = what is published. Each weekly run writes to ``run/<week>`` and
   commits once per event (event record, score rows, blobs such as viz.json, gridded
   arrays) in ONE transaction, so a reader never sees half an event. Publishing tags
-  the run tip ``<week>`` and fast-forwards ``main`` to it.
+  the run tip ``<week>`` and fast-forwards ``main`` to it. A second publish in the same
+  week (a re-run) is tagged ``<week>.2``, then ``<week>.3``: Icechunk never reuses a
+  tag name, not even a deleted one. Only the weekly writes run branches.
 * Rolling window: ``prune_window`` drops every event that ended before the window
   start (logical removal, a normal commit). Physical removal is a separate explicit
   step (``maintenance(confirm=True)``): old weekly tags are dropped, snapshots expired
   and unreachable objects garbage-collected, so the repo stays ~ the 90-day window plus
   the retained tags' deltas instead of growing forever. ``confirm`` defaults to False
-  (dry run) — the owner's never-delete rule keeps destructive steps opt-in.
+  (dry run): the owner's never-delete rule keeps destructive steps opt-in.
 * Single writer: the pipeline's collector process commits; workers never touch the
   repo. A flock guards against a second writer (local-filesystem repos are not safe
   for concurrent commits).
@@ -36,12 +38,21 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import sys
+import time
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
+
+if TYPE_CHECKING:
+    import icechunk
+    import zarr
 
 SCHEMA = 1
 PUBLISHED = "main"
@@ -52,9 +63,16 @@ _SCORE_COLS = ("model", "metric", "lead_time_hours", "value", "init_time")
 _DTYPES = {"model": str, "metric": str, "lead_time_hours": "int32",
            "value": "float64", "init_time": "datetime64[s]"}
 _GRID_CHUNK = 256
+#: a weekly publish tag: ``<ISO week>`` or, for a re-run in that week, ``<ISO week>.<n>``
+WEEK_TAG_RE = re.compile(r"^(\d{4}-W\d{2})(?:\.(\d+))?$")
+
+
+class WriterBusy(RuntimeError):
+    """Another process holds the single-writer lock."""
 
 
 def default_repo_path() -> str:
+    """Repo path: ``EWB_RESULTS_REPO`` or ``data/icechunk-results`` in the checkout."""
     root = Path(__file__).resolve().parent.parent.parent
     return os.environ.get("EWB_RESULTS_REPO", str(root / "data" / "icechunk-results"))
 
@@ -74,13 +92,14 @@ class Run:
     def branch(self) -> str:
         return f"run/{self.week}"
 
-    def meta(self, **kw) -> dict:
+    def meta(self, **kw: object) -> dict:
+        """Commit metadata naming this run, plus ``kw``."""
         return {"week": self.week, "run_id": self.run_id, "rule_rev": self.rule_rev,
                 "code_sha": self.code_sha, **kw}
 
 
 # ----------------------------------------------------------------------------- repo
-def open_repo(path: str | None = None, *, create: bool = False):
+def open_repo(path: str | None = None, *, create: bool = False) -> icechunk.Repository:
     """Open the repo; ``create=True`` initialises a new one (refuses a non-empty dir)."""
     import icechunk
     import zarr
@@ -100,26 +119,41 @@ def open_repo(path: str | None = None, *, create: bool = False):
     return repo
 
 
-def open_or_create(path: str | None = None):
+def open_or_create(path: str | None = None) -> icechunk.Repository:
+    """Open the repo at ``path``, creating it when the directory is missing or empty."""
     path = path or default_repo_path()
     exists = os.path.isdir(path) and bool(os.listdir(path))
     return open_repo(path, create=not exists)
 
 
 @contextlib.contextmanager
-def write_lock(path: str | None = None, *, block: bool = False):
-    """Exclusive single-writer lock (flock on ``<repo>.lock``)."""
+def write_lock(path: str | None = None, *, wait_s: float = 0.0) -> Iterator[None]:
+    """Exclusive single-writer lock (flock on ``<repo>.lock``).
+
+    Args:
+        path: Repo path (default: ``default_repo_path()``).
+        wait_s: How long to retry while another process holds the lock. Never
+            waits forever: a long GC must not stall the caller (scoring).
+
+    Raises:
+        WriterBusy: The lock is still held after ``wait_s`` seconds.
+    """
     lock = Path((path or default_repo_path()).rstrip("/") + ".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + wait_s
     with open(lock, "w") as fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
-        except BlockingIOError:
-            raise RuntimeError(f"another results-store writer holds {lock}") from None
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise WriterBusy(f"another results-store writer holds {lock}") from None
+                time.sleep(0.1)
         yield
 
 
-def _ro(repo, ref: str):
+def readonly_session(repo: icechunk.Repository, ref: str) -> icechunk.Session:
     """Read-only session for a branch, tag or snapshot id."""
     if ref in repo.list_branches():
         return repo.readonly_session(branch=ref)
@@ -129,7 +163,7 @@ def _ro(repo, ref: str):
 
 
 # ------------------------------------------------------------------------ run + write
-def begin_run(repo, run: Run) -> str:
+def begin_run(repo: icechunk.Repository, run: Run) -> str:
     """Create (or resume) the run branch off the published tip; returns its name.
 
     Idempotent: resuming a half-finished run keeps the events it already committed.
@@ -148,7 +182,9 @@ def begin_run(repo, run: Run) -> str:
     return run.branch
 
 
-def _put(group, name: str, arr, *, dtype=None, chunks=None):
+def put_array(group: zarr.Group, name: str, arr: npt.ArrayLike, *,
+              dtype: npt.DTypeLike = None, chunks: tuple[int, ...] | None = None) -> None:
+    """Write ``arr`` as a new array ``name`` in ``group`` (``dtype=str`` stores text)."""
     arr = np.asarray(arr)
     if dtype is not None:
         arr = arr.astype(object if dtype is str else dtype)
@@ -161,10 +197,11 @@ def _put(group, name: str, arr, *, dtype=None, chunks=None):
 
 
 def sha_bytes(b: bytes) -> str:
+    """SHA-1 hex digest of ``b`` (blob and doc change detection)."""
     return hashlib.sha1(b).hexdigest()
 
 
-def commit_event(repo, run: Run, event: dict, scores: pd.DataFrame, *,
+def commit_event(repo: icechunk.Repository, run: Run, event: dict, scores: pd.DataFrame, *,
                  status: dict | None = None, blobs: dict[str, bytes] | None = None,
                  grids: dict[str, np.ndarray] | None = None, sha: str = "") -> str:
     """Replace the event's whole subtree in ONE commit on the run branch.
@@ -194,41 +231,42 @@ def commit_event(repo, run: Run, event: dict, scores: pd.DataFrame, *,
         vals = scores[col].to_numpy() if col in scores else np.array([])
         if col == "init_time":
             vals = pd.to_datetime(vals).to_numpy().astype("datetime64[s]")
-        _put(sg, col, vals, dtype=_DTYPES[col])
+        put_array(sg, col, vals, dtype=_DTYPES[col])
     bg = g.require_group("blobs")
     for name, data in (blobs or {}).items():
-        _put(bg, name, np.frombuffer(data, dtype="uint8"))
+        put_array(bg, name, np.frombuffer(data, dtype="uint8"))
     gg = g.require_group("grids")
     for name, arr in (grids or {}).items():
-        _put(gg, name, arr)
+        put_array(gg, name, arr)
     return s.commit(f"event {eid}: {len(scores)} rows",
                     metadata=run.meta(kind="event", event_id=eid,
                                       event_type=g.attrs["event_type"], rows=len(scores)))
 
 
-def _parse_date(s: str) -> dt.date | None:
+def parse_date(s: str) -> dt.date | None:
+    """The date at the start of an ISO string, or None when it does not parse."""
     try:
         return dt.date.fromisoformat(str(s)[:10])
     except ValueError:
         return None
 
 
-def prune_window(repo, run: Run, window_start: dt.date | str | None = None) -> list[str]:
+def prune_window(repo: icechunk.Repository, run: Run, window_start: dt.date | str | None = None) -> list[str]:
     """Logically drop events that ended before the window start (one commit).
 
-    Events with an unparseable end are kept — never drop what cannot be dated.
+    Events with an unparseable end are kept: never drop what cannot be dated.
     """
     import zarr
 
-    cutoff = _parse_date(window_start) if isinstance(window_start, str) else window_start
-    cutoff = cutoff or _parse_date(run.window_start)
+    cutoff = parse_date(window_start) if isinstance(window_start, str) else window_start
+    cutoff = cutoff or parse_date(run.window_start)
     s = repo.writable_session(run.branch)
     root = zarr.open_group(s.store, mode="r+")
     if "events" not in root:
         return []
     gone = []
     for eid, g in list(root["events"].groups()):
-        end = _parse_date(g.attrs.get("end", ""))
+        end = parse_date(g.attrs.get("end", ""))
         if end is not None and end < cutoff:
             gone.append(eid)
     for eid in gone:
@@ -239,11 +277,11 @@ def prune_window(repo, run: Run, window_start: dt.date | str | None = None) -> l
     return sorted(gone)
 
 
-def content_shas(repo, ref: str) -> dict[str, dict]:
+def content_shas(repo: icechunk.Repository, ref: str) -> dict[str, dict]:
     """{event_id: {"sha": content hash, "blobs": {name: sha}}} at ``ref``."""
     import zarr
 
-    root = zarr.open_group(_ro(repo, ref).store, mode="r")
+    root = zarr.open_group(readonly_session(repo, ref).store, mode="r")
     if "events" not in root:
         return {}
     return {eid: {"sha": g.attrs.get("content_sha", ""),
@@ -251,7 +289,7 @@ def content_shas(repo, ref: str) -> dict[str, dict]:
             for eid, g in root["events"].groups()}
 
 
-def retain_only(repo, run: Run, ids) -> list[str]:
+def retain_only(repo: icechunk.Repository, run: Run, ids: Iterable[str]) -> list[str]:
     """Drop run-branch events not in ``ids`` (selection churn) in ONE commit."""
     import zarr
 
@@ -269,7 +307,7 @@ def retain_only(repo, run: Run, ids) -> list[str]:
     return gone
 
 
-def attach_blobs(repo, run: Run, per_event: dict[str, dict[str, bytes]]) -> int:
+def attach_blobs(repo: icechunk.Repository, run: Run, per_event: dict[str, dict[str, bytes]]) -> int:
     """Add/replace blobs on EXISTING events in ONE commit; unchanged blobs are skipped.
 
     Returns the number of blobs written. Events not on the branch are ignored (their
@@ -293,7 +331,7 @@ def attach_blobs(repo, run: Run, per_event: dict[str, dict[str, bytes]]) -> int:
                 continue
             if name in bg:
                 del bg[name]
-            _put(bg, name, np.frombuffer(data, dtype="uint8"))
+            put_array(bg, name, np.frombuffer(data, dtype="uint8"))
             have[name] = h
             n += 1
         g.attrs["blob_sha"] = have
@@ -302,7 +340,7 @@ def attach_blobs(repo, run: Run, per_event: dict[str, dict[str, bytes]]) -> int:
     return n
 
 
-def put_docs(repo, run: Run, docs: dict[str, bytes]) -> int:
+def put_docs(repo: icechunk.Repository, run: Run, docs: dict[str, bytes]) -> int:
     """Store run-level documents (``/docs/<name>``: meta, scorecard, ...) in ONE commit."""
     import zarr
 
@@ -317,7 +355,7 @@ def put_docs(repo, run: Run, docs: dict[str, bytes]) -> int:
             continue
         if name in dg:
             del dg[name]
-        _put(dg, name, np.frombuffer(data, dtype="uint8"))
+        put_array(dg, name, np.frombuffer(data, dtype="uint8"))
         have[name] = h
         n += 1
     dg.attrs["sha"] = have
@@ -326,29 +364,49 @@ def put_docs(repo, run: Run, docs: dict[str, bytes]) -> int:
     return n
 
 
-def read_doc(repo, name: str, ref: str = PUBLISHED) -> bytes:
+def read_doc(repo: icechunk.Repository, name: str, ref: str = PUBLISHED) -> bytes:
+    """Bytes of run-level document ``name`` at ``ref`` (raises KeyError when absent)."""
     import zarr
 
-    root = zarr.open_group(_ro(repo, ref).store, mode="r")
+    root = zarr.open_group(readonly_session(repo, ref).store, mode="r")
     return bytes(root[f"docs/{name}"][:].tobytes())
 
 
-def publish(repo, run: Run) -> str:
-    """Tag the run tip ``<week>``, fast-forward ``main`` to it, retire the run branch.
+def week_tags(repo: icechunk.Repository, week: str) -> list[str]:
+    """Publish tags of ``week`` in publish order: ``<week>``, ``<week>.2``, ..."""
+    revs = []
+    for t in repo.list_tags():
+        m = WEEK_TAG_RE.match(t)
+        if m and m.group(1) == week:
+            revs.append((int(m.group(2) or 1), t))
+    return [t for _, t in sorted(revs)]
 
-    Returns the tip. Re-running after the branch is gone is a no-op when the tag exists.
+
+def publish(repo: icechunk.Repository, run: Run) -> str:
+    """Tag the run tip, fast-forward ``main`` to it, retire the run branch.
+
+    The first publish of a week is tagged ``<week>``. A later publish in the same week
+    (a weekly re-run) is tagged ``<week>.2``, ``<week>.3``, ...: Icechunk never reuses
+    a tag name. Re-running after the branch is gone is a no-op that returns the week's
+    newest tag.
+
+    Returns:
+        The published snapshot id.
+
+    Raises:
+        RuntimeError: There is no run branch and the week was never published.
     """
+    tags = week_tags(repo, run.week)
     if run.branch not in repo.list_branches():
-        if run.week in repo.list_tags():
-            return repo.lookup_tag(run.week)
+        if tags:
+            return repo.lookup_tag(tags[-1])
         raise RuntimeError(f"no run branch {run.branch!r} to publish")
     tip = repo.lookup_branch(run.branch)
-    tags = repo.list_tags()
-    if run.week in tags:
-        if repo.lookup_tag(run.week) != tip:
-            raise RuntimeError(f"tag {run.week} already published at a different snapshot")
-    else:
+    if not tags:
         repo.create_tag(run.week, tip)
+    elif repo.lookup_tag(tags[-1]) != tip:
+        last = WEEK_TAG_RE.match(tags[-1])
+        repo.create_tag(f"{run.week}.{int(last.group(2) or 1) + 1}", tip)
     repo.reset_branch(PUBLISHED, tip)
     # the tag now pins this snapshot; a lingering run branch would pin it forever
     # (branch tips are never expired) and defeat the retention bound
@@ -357,20 +415,23 @@ def publish(repo, run: Run) -> str:
 
 
 # ------------------------------------------------------------------------------ read
-def list_events(repo, ref: str = PUBLISHED) -> list[dict]:
+def list_events(repo: icechunk.Repository, ref: str = PUBLISHED) -> list[dict]:
+    """Event records at ``ref``, each with its ``status`` table added."""
     import zarr
 
-    root = zarr.open_group(_ro(repo, ref).store, mode="r")
+    root = zarr.open_group(readonly_session(repo, ref).store, mode="r")
     if "events" not in root:
         return []
     return [{**dict(g.attrs["event"]), "status": dict(g.attrs.get("status", {}))}
             for _, g in root["events"].groups()]
 
 
-def read_scores(repo, ref: str = PUBLISHED, event_ids: list[str] | None = None) -> pd.DataFrame:
+def read_scores(repo: icechunk.Repository, ref: str = PUBLISHED,
+                event_ids: list[str] | None = None) -> pd.DataFrame:
+    """Score rows at ``ref`` (all events, or only ``event_ids``)."""
     import zarr
 
-    root = zarr.open_group(_ro(repo, ref).store, mode="r")
+    root = zarr.open_group(readonly_session(repo, ref).store, mode="r")
     frames = []
     if "events" in root:
         for eid, g in root["events"].groups():
@@ -385,44 +446,53 @@ def read_scores(repo, ref: str = PUBLISHED, event_ids: list[str] | None = None) 
         columns=["event_id", "event_type", *_SCORE_COLS])
 
 
-def read_blob(repo, event_id: str, name: str, ref: str = PUBLISHED) -> bytes:
+def read_blob(repo: icechunk.Repository, event_id: str, name: str, ref: str = PUBLISHED) -> bytes:
+    """Bytes of an event blob such as ``viz.json`` (raises KeyError when absent)."""
     import zarr
 
-    root = zarr.open_group(_ro(repo, ref).store, mode="r")
+    root = zarr.open_group(readonly_session(repo, ref).store, mode="r")
     return bytes(root[f"events/{event_id}/blobs/{name}"][:].tobytes())
 
 
-def read_grid(repo, event_id: str, name: str, ref: str = PUBLISHED) -> np.ndarray:
+def read_grid(repo: icechunk.Repository, event_id: str, name: str, ref: str = PUBLISHED) -> np.ndarray:
+    """An event's gridded array ``name``."""
     import zarr
 
-    root = zarr.open_group(_ro(repo, ref).store, mode="r")
+    root = zarr.open_group(readonly_session(repo, ref).store, mode="r")
     return root[f"events/{event_id}/grids/{name}"][...]
 
 
-def progress(repo, run: Run) -> dict:
+def progress(repo: icechunk.Repository, run: Run) -> dict:
     """Events committed on the run branch so far (for the 'in progress' banner)."""
     return {"week": run.week, "events": len(list_events(repo, run.branch)),
             "tip": repo.lookup_branch(run.branch)}
 
 
 # ------------------------------------------------------------------------ maintenance
-def maintenance(repo, *, keep_tag_weeks: int = KEEP_TAG_WEEKS,
+def maintenance(repo: icechunk.Repository, *, keep_tag_weeks: int = KEEP_TAG_WEEKS,
                 snapshot_keep_days: int = SNAPSHOT_KEEP_DAYS, confirm: bool = False) -> dict:
     """Bound the repo size. DRY RUN unless ``confirm=True``.
 
-    Drops weekly tags older than the newest ``keep_tag_weeks`` (a tag pins its whole
-    snapshot, including events long since pruned from the window) and stale unpublished
-    run branches (same reason), then expires
-    snapshots older than ``snapshot_keep_days`` and garbage-collects what nothing
-    references any more. Branch tips and kept tags are never expired.
+    Drops the publish tags of every week older than the newest ``keep_tag_weeks``
+    weeks (a tag pins its whole snapshot, including events long since pruned from the
+    window; a week's re-run tags ``<week>.N`` go with it) and stale unpublished run
+    branches (same reason), then expires snapshots older than ``snapshot_keep_days``
+    and garbage-collects what nothing references any more. Branch tips and kept tags
+    are never expired.
     """
-    week_tags = sorted(t for t in repo.list_tags() if len(t) == 8 and t[4:6] == "-W")
-    stale = week_tags[:-keep_tag_weeks] if keep_tag_weeks else week_tags
-    kept = week_tags[len(stale):]
+    by_week: dict[str, list[str]] = {}
+    for t in repo.list_tags():
+        if m := WEEK_TAG_RE.match(t):
+            by_week.setdefault(m.group(1), []).append(t)
+    weeks = sorted(by_week)
+    stale_weeks = weeks[:-keep_tag_weeks] if keep_tag_weeks else weeks
+    kept_weeks = weeks[len(stale_weeks):]
+    stale = sorted(t for w in stale_weeks for t in by_week[w])
+    kept = sorted(t for w in kept_weeks for t in by_week[w])
     # unpublished (failed/abandoned) run branches older than the oldest kept week would
     # pin their snapshots forever; with no kept tag nothing is old enough to retire
     stale_branches = sorted(b for b in repo.list_branches()
-                            if b.startswith("run/") and kept and b[4:] < kept[0])
+                            if b.startswith("run/") and kept_weeks and b[4:] < kept_weeks[0])
     cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(days=snapshot_keep_days)
     report = {"confirm": confirm, "tags_dropped": stale, "tags_kept": kept,
               "run_branches_dropped": stale_branches,
@@ -442,6 +512,7 @@ def maintenance(repo, *, keep_tag_weeks: int = KEEP_TAG_WEEKS,
 
 
 def repo_bytes(path: str | None = None) -> int:
+    """Bytes the repo takes on disk."""
     return sum(p.stat().st_size for p in Path(path or default_repo_path()).rglob("*") if p.is_file())
 
 
