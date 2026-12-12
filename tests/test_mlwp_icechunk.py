@@ -12,6 +12,8 @@ verification lives in scripts/mlwp_verify_store.py.
 from __future__ import annotations
 
 import datetime as dt
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -19,6 +21,9 @@ import pytest
 
 from ewb_live.stores import mlwp_common as C
 from ewb_live.stores import mlwp_icechunk as M
+
+if TYPE_CHECKING:
+    import xarray as xr
 
 TEST_MODEL = "GRAP_v100_IFS"
 
@@ -407,7 +412,7 @@ def test_real_store_read_if_present():
 # weekly cycle aborted at step 1. Zlib decoding ignores the level, so the store
 # may declare one level for both.
 
-def _fake_vds(model: str, init: dt.datetime, level: int, elementsize: int = 4):
+def _fake_vds(model: str, init: dt.datetime, level: int, elementsize: int = 4) -> xr.Dataset:
     """One offline virtual init: a (1, 2) float32 var whose refs point into the bucket."""
     import xarray as xr
     from virtualizarr.manifests import ChunkManifest, ManifestArray
@@ -429,12 +434,12 @@ def _fake_vds(model: str, init: dt.datetime, level: int, elementsize: int = 4):
     return vds
 
 
-def _levels(ds) -> set:
+def _levels(ds: xr.Dataset) -> set:
     return {c.codec_config["level"] for c in ds["t2"].data.metadata.codecs
             if getattr(c, "codec_name", "") == "numcodecs.zlib"}
 
 
-def test_layout_signature_ignores_zlib_level():
+def test_layout_signature_ignores_zlib_level() -> None:
     """A level change is not a layout change: it must not split eras."""
     pytest.importorskip("virtualizarr")
     t = dt.datetime(2026, 12, 1)
@@ -442,7 +447,7 @@ def test_layout_signature_ignores_zlib_level():
             == M.layout_signature(_fake_vds("X", t, 1)))
 
 
-def test_combine_accepts_zlib_level_drift():
+def test_combine_accepts_zlib_level_drift() -> None:
     pytest.importorskip("virtualizarr")
     a = _fake_vds("X", dt.datetime(2026, 11, 28), 4)
     b = _fake_vds("X", dt.datetime(2026, 12, 1), 1)
@@ -453,7 +458,7 @@ def test_combine_accepts_zlib_level_drift():
     assert {v["path"] for v in paths.values()} == {a.attrs["cira_object"], b.attrs["cira_object"]}
 
 
-def test_combine_uses_reference_codecs_for_append():
+def test_combine_uses_reference_codecs_for_append() -> None:
     """Appending level-1 files into a stored level-4 group must declare level 4."""
     pytest.importorskip("virtualizarr")
     ref = {"t2": _fake_vds("X", dt.datetime(2026, 1, 1), 4)["t2"].data.metadata.codecs}
@@ -462,7 +467,7 @@ def test_combine_uses_reference_codecs_for_append():
     assert _levels(ds) == {4}
 
 
-def test_combine_still_refuses_a_real_codec_change():
+def test_combine_still_refuses_a_real_codec_change() -> None:
     """Only decode-irrelevant parameters are harmonised; a shuffle width change is real."""
     pytest.importorskip("virtualizarr")
     a = _fake_vds("X", dt.datetime(2026, 11, 28), 4, elementsize=4)
@@ -471,7 +476,8 @@ def test_combine_still_refuses_a_real_codec_change():
         M._combine([a, b])
 
 
-def _offline_sync(monkeypatch, tmp_path, specs: dict, fresh: bool, path=None):
+def _offline_sync(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, specs: dict, fresh: bool,
+                  path: str | None = None) -> tuple[dict, str]:
     """Run sync() against a local repo with virtual_init faked (no network).
 
     ``specs`` maps (model, init) to a zlib level, or to (level, shuffle elementsize)."""
@@ -480,7 +486,7 @@ def _offline_sync(monkeypatch, tmp_path, specs: dict, fresh: bool, path=None):
         fn = f"{model}_{init:%Y%m%d%H}_f000_f006_06.nc"
         inv.setdefault(model, {}).setdefault(f"{init:%Y-%m-%d}", []).append(fn)
 
-    def fake(url: str, init: dt.datetime):
+    def fake(url: str, init: dt.datetime) -> xr.Dataset:
         model = url.rsplit("/", 1)[1].split("_2")[0]
         spec = specs[(model, init)]
         level, width = spec if isinstance(spec, tuple) else (spec, 4)
@@ -491,7 +497,7 @@ def _offline_sync(monkeypatch, tmp_path, specs: dict, fresh: bool, path=None):
     return M.sync(inv=inv, fresh=fresh, path=path, workers=1, verbose=False), path
 
 
-def test_sync_survives_zlib_level_drift(monkeypatch, tmp_path):
+def test_sync_survives_zlib_level_drift(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Build at level 4, then update with level-1 new inits and a level-1 re-upload of
     an interior init (the 2026-12 failure: 'rewrite' mixes levels)."""
     pytest.importorskip("icechunk")
@@ -515,7 +521,7 @@ def test_sync_survives_zlib_level_drift(monkeypatch, tmp_path):
     assert len(M.list_inits("BBBB_v100_IFS", path=path)) == 2
 
 
-def test_sync_isolates_a_model_whose_era_cannot_combine(monkeypatch, tmp_path):
+def test_sync_isolates_a_model_whose_era_cannot_combine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """One model with a real codec clash is refused; the other models still commit."""
     pytest.importorskip("icechunk")
     d = dt.datetime
@@ -525,6 +531,29 @@ def test_sync_isolates_a_model_whose_era_cannot_combine(monkeypatch, tmp_path):
         **base,
         ("AAAA_v100_IFS", d(2026, 12, 1)): 4,
         ("AAAA_v100_IFS", d(2026, 12, 2)): (4, 8),   # shuffle width change: a real clash
+        ("BBBB_v100_IFS", d(2026, 12, 1)): 4,
+    }, fresh=False, path=path)
+    assert s["commit"]
+    assert len(M.list_inits("AAAA_v100_IFS", path=path)) == 1
+    assert len(M.list_inits("BBBB_v100_IFS", path=path)) == 2
+    assert {r["url"].rsplit("/", 1)[1][:13] for r in s["refused"]} == {"AAAA_v100_IFS"}
+
+
+def test_sync_refuses_an_append_whose_codecs_changed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A codec change at an unchanged layout appends to the old era group.
+
+    The new files combine with each other, so only the append itself would
+    fail, inside ``to_icechunk``. That era must be refused before anything is
+    written, and the other models must still commit.
+    """
+    pytest.importorskip("icechunk")
+    d = dt.datetime
+    base = {("AAAA_v100_IFS", d(2026, 11, 26)): 4, ("BBBB_v100_IFS", d(2026, 11, 26)): 4}
+    _, path = _offline_sync(monkeypatch, tmp_path, base, fresh=True)
+    s, _ = _offline_sync(monkeypatch, tmp_path, {
+        **base,
+        ("AAAA_v100_IFS", d(2026, 12, 1)): (4, 8),   # both new inits agree with each other,
+        ("AAAA_v100_IFS", d(2026, 12, 2)): (4, 8),   # not with the stored group
         ("BBBB_v100_IFS", d(2026, 12, 1)): 4,
     }, fresh=False, path=path)
     assert s["commit"]
