@@ -53,7 +53,8 @@ def _next_update(now: dt.datetime) -> dt.datetime:
     return candidate
 
 
-def _now_iso() -> str:
+def now_iso() -> str:
+    """Current UTC time as an ISO string to the second (status-file stamps)."""
     return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
@@ -64,7 +65,7 @@ def write_status(doc: dict, **fields: object) -> dict:
     is true only once the week is published. Never raises: a status write must not
     stop the run.
     """
-    doc.update(fields, updated=_now_iso())
+    doc.update(fields, updated=now_iso())
     try:
         STATUS.parent.mkdir(parents=True, exist_ok=True)
         tmp = STATUS.with_name(STATUS.name + ".tmp")
@@ -88,8 +89,11 @@ def update_mlwp_icechunk(timeout: int = 3 * 3600) -> bool:
     Falls back to a `mlwp-icechunk` executable or a top-level `mlwp_icechunk`
     module for older installs.
 
-    Returns True if an update ran successfully, False if skipped, raises on a
-    failed update (the chair will want the non-zero exit).
+    Returns True if an update ran successfully, False if skipped. Raises
+    RuntimeError on a failed update; ``run_cycle`` catches it, records
+    ``mlwp_store`` in the status file's ``degraded`` list and goes on with the
+    last committed store snapshot, so the run publishes and exits 2
+    (``EXIT_DEGRADED``) instead of 0.
     """
     try:
         import ewb_live.stores.mlwp_icechunk  # noqa: F401
@@ -99,11 +103,12 @@ def update_mlwp_icechunk(timeout: int = 3 * 3600) -> bool:
         exe = shutil.which("mlwp-icechunk")
         if exe is None:
             try:
+                # pyrefly: ignore[missing-import]  (optional legacy install, guarded)
                 import mlwp_icechunk  # noqa: F401
 
                 exe = None  # module present, no CLI: use -m
             except ImportError:
-                logger.warning("mlwp_icechunk not installed — skipping source update step")
+                logger.warning("mlwp_icechunk not installed; skipping source update step")
                 return False
         cmd = [exe, "update"] if exe else [sys.executable, "-m", "mlwp_icechunk", "update"]
     logger.info("running: %s", " ".join(cmd))
@@ -155,7 +160,7 @@ def _leak_gate(stage: str) -> bool:
     logger.error("public_scrub_check FAILED at %s:\n%s", stage,
                  (gate.stdout + gate.stderr)[-4000:])
     # quarantine must land OUTSIDE data/results: the gate rescans that tree
-    # every run and install.sh gates deploys on it — an in-tree rename would
+    # every run and install.sh gates deploys on it, so an in-tree rename would
     # poison all future weeklies/redeploys (ponytail 2026-11-08, my bug)
     qdir = RESULTS.parent / "quarantine"
     qdir.mkdir(exist_ok=True)
@@ -174,7 +179,7 @@ def _leak_gate(stage: str) -> bool:
             # overwrite each other's evidence (ponytail 2026-11-08); flatten
             # the RELATIVE path too: one run flagging four meta.json's (live
             # + history + minis) otherwise collapses to one survivor
-            stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ_")
+            stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%SZ_")
             rel = str(f.relative_to(RESULTS)).replace("/", "__")
             f = f.rename(qdir / (stamp + rel))
             moved.append(str(f))
@@ -184,7 +189,7 @@ def _leak_gate(stage: str) -> bool:
 
 def run(days: int = 90, jobs: int = 2, models: list[str] | None = None) -> int:
     os.environ.setdefault("EWB_LIVE_AR_JOBS", "1")
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     week = _iso_week(now)
     LOGS.mkdir(parents=True, exist_ok=True)
     log_path = LOGS / f"weekly-{now:%Y-%m-%d}.log"
@@ -210,7 +215,7 @@ def run(days: int = 90, jobs: int = 2, models: list[str] | None = None) -> int:
     write_status(status)
     try:
         rc = run_cycle(status, week, now, days, jobs, models)
-    except Exception as exc:  # noqa: BLE001 — SPEC: non-zero exit on failure
+    except Exception as exc:  # noqa: BLE001 (SPEC: non-zero exit on failure)
         logger.exception("weekly run failed")
         status["error"] = f"{type(exc).__name__}: {exc}"
         rc = 1
@@ -218,7 +223,7 @@ def run(days: int = 90, jobs: int = 2, models: list[str] | None = None) -> int:
         rc = EXIT_DEGRADED
     published = rc in (0, EXIT_DEGRADED)
     final = {"status": "complete" if rc == 0 else "degraded" if published else "failed",
-             "complete": published, "exit_code": rc, "finished": _now_iso()}
+             "complete": published, "exit_code": rc, "finished": now_iso()}
     write_status(status, **final, **({"step": "done"} if published else {}))
     if published:
         logger.info("=== weekly run complete (log: %s)%s ===", log_path,
@@ -235,7 +240,7 @@ def run_cycle(status: dict, week: str, now: dt.datetime, days: int, jobs: int,
     write_status(status, step="store")
     try:
         update_mlwp_icechunk()
-    except Exception as exc:  # noqa: BLE001 — recorded, and the run ends EXIT_DEGRADED
+    except Exception as exc:  # noqa: BLE001 (recorded, and the run ends EXIT_DEGRADED)
         logger.error("mlwp store update failed; continuing on the last committed snapshot: %s", exc)
         status["degraded"].append(f"mlwp_store: {exc}")
 
@@ -282,7 +287,7 @@ def run_cycle(status: dict, week: str, now: dt.datetime, days: int, jobs: int,
     snapshot(week)
     write_status(status, step="viz")
 
-    # 6. dashboard per-event viz assets (design team; non-fatal —
+    # 6. dashboard per-event viz assets (design team; non-fatal:
     # a viz failure must not fail the weekly cycle). Cold-cache build
     # is network-heavy (~30-60 min), warm runs take minutes; idempotent,
     # skips events whose asset is at the current schema AND still matches
@@ -298,7 +303,7 @@ def run_cycle(status: dict, week: str, now: dt.datetime, days: int, jobs: int,
             timeout=5400,
         )
         logger.info("ewb_live.viz --all exited %d", proc.returncode)
-    except Exception as exc:  # noqa: BLE001 — viz is best-effort
+    except Exception as exc:  # noqa: BLE001 (viz is best-effort)
         logger.warning("ewb_live.viz step failed (non-fatal): %s", exc)
 
     # 6b. global raw-exceedance frames (design's raw map, briefs/
@@ -314,12 +319,12 @@ def run_cycle(status: dict, week: str, now: dt.datetime, days: int, jobs: int,
                 timeout=5400,
             )
             logger.info("ewb_live.viz.exceedance exited %d", proc.returncode)
-        except Exception as exc:  # noqa: BLE001 — best-effort like viz
+        except Exception as exc:  # noqa: BLE001 (best-effort like viz)
             logger.warning("ewb_live.viz.exceedance step failed (non-fatal): %s", exc)
 
     # 6b2. flood lane daily raw-map frames (defect F0, ne-fix-flood): the
     # union-rule exceedance footprint per UTC day (flood_<YYYYMMDD>.cls)
-    # + the additive 'flood' key in the exceedance index — MUST follow
+    # + the additive 'flood' key in the exceedance index. It MUST follow
     # step 6b (it merges into that index). Non-fatal like the steps above.
     if importlib.util.find_spec("ewb_live.viz.flood_frames") is None:
         logger.info("ewb_live.viz.flood_frames not present; skipping flood-frames step")
@@ -330,7 +335,7 @@ def run_cycle(status: dict, week: str, now: dt.datetime, days: int, jobs: int,
                 timeout=3600,
             )
             logger.info("ewb_live.viz.flood_frames exited %d", proc.returncode)
-        except Exception as exc:  # noqa: BLE001 — best-effort like viz
+        except Exception as exc:  # noqa: BLE001 (best-effort like viz)
             logger.warning("ewb_live.viz.flood_frames step failed (non-fatal): %s", exc)
 
     # 6c. regional scorecard refresh (regions lane): pipeline.run wrote
@@ -345,12 +350,12 @@ def run_cycle(status: dict, week: str, now: dt.datetime, days: int, jobs: int,
             timeout=1800,
         )
         logger.info("build_region_scores exited %d", proc.returncode)
-    except Exception as exc:  # noqa: BLE001 — best-effort like viz
+    except Exception as exc:  # noqa: BLE001 (best-effort like viz)
         logger.warning("region scorecard refresh failed (non-fatal): %s", exc)
 
     # 6d. tropical-cyclone wind field (briefs-new-events/tc_map.md): the ERA5
     # 10 m wind envelopes the dashboard's TC layer shades under each storm's
-    # track, in data/results/tc_wind.json. The track LINES need no asset — the
+    # track, in data/results/tc_wind.json. The track LINES need no asset: the
     # layer reads the best-track fixes the TC lane already publishes on each
     # event (ev.track.fixes). The field stops with the storm: only the 6-hourly
     # steps inside the event's own life window are read, so a dead storm has no
@@ -365,13 +370,8 @@ def run_cycle(status: dict, week: str, now: dt.datetime, days: int, jobs: int,
                 timeout=3600,
             )
             logger.info("ewb_live.viz.tc_wind exited %d", proc.returncode)
-        except Exception as exc:  # noqa: BLE001 — best-effort like viz
+        except Exception as exc:  # noqa: BLE001 (best-effort like viz)
             logger.warning("TC wind step failed (non-fatal): %s", exc)
-
-    # 6e. results store (SPEC §6 phase 2, dual-write): attach viz + run docs to the
-    # events the pipeline committed, then tag the week and move `main`. Non-fatal:
-    # the files above stay the source of truth until the server switches over.
-    _results_store_finish(days)
 
     # 7. final public leak gate (re-check after meta/viz writes)
     write_status(status, step="final_gate")
@@ -379,12 +379,22 @@ def run_cycle(status: dict, week: str, now: dt.datetime, days: int, jobs: int,
         status["error"] = "public leak gate failed (post-publish)"
         return 1
     logger.info("public_scrub_check: CLEAN (post-publish)")
+
+    # 8. results store (SPEC §6 phase 2, dual-write): attach viz + run docs to the
+    # events the pipeline committed, then tag the week and move `main`. Only after a
+    # clean final gate: the gate can quarantine a file, but not a tagged snapshot.
+    # Non-fatal: the files above stay the source of truth until the server switches over.
+    write_status(status, step="results_store")
+    results_store_finish(days)
     return 0
 
 
 
-def _results_store_finish(days: int) -> None:
-    """Attach per-event viz + docs to the run branch, publish it, log a parity report."""
+def results_store_finish(days: int) -> None:
+    """Attach per-event viz + docs to the run branch, publish it, log a parity report.
+
+    Never raises: the dual-write must never fail the weekly.
+    """
     try:
         from ewb_live.results_sink import ResultsSink
         from ewb_live.tools import results_parity
@@ -401,7 +411,7 @@ def _results_store_finish(days: int) -> None:
             logger.info("results store parity vs files: %s (store %.1f MB)",
                         "OK" if rep["ok"] else f"MISMATCH {json.dumps(rep['problems'][:5])}",
                         pub.get("bytes", 0) / 1e6)
-    except Exception as exc:  # noqa: BLE001 — dual-write must never fail the weekly
+    except Exception as exc:  # noqa: BLE001 (dual-write must never fail the weekly)
         logger.warning("results store finish failed (non-fatal): %s", exc)
 
 
