@@ -3,12 +3,17 @@ retention and bounded repo size. Offline: local-filesystem repo under tmp_path."
 from __future__ import annotations
 
 import datetime as dt
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from ewb_live.stores import results_icechunk as rs
+
+if TYPE_CHECKING:
+    import icechunk
 
 
 def _event(eid: str, end: str, etype: str = "heat_wave") -> dict:
@@ -33,11 +38,11 @@ def _run(week: str = "2026-W48", start: str = "2026-08-25") -> rs.Run:
 
 
 @pytest.fixture()
-def repo(tmp_path):
+def repo(tmp_path: Path) -> icechunk.Repository:
     return rs.open_repo(str(tmp_path / "repo"), create=True)
 
 
-def test_event_roundtrip_scores_blobs_grids(repo):
+def test_event_roundtrip_scores_blobs_grids(repo: icechunk.Repository) -> None:
     run = _run()
     rs.begin_run(repo, run)
     sc = _scores()
@@ -55,7 +60,7 @@ def test_event_roundtrip_scores_blobs_grids(repo):
     assert ev["status"] == {"aigfs": {"status": "unsupported"}}
 
 
-def test_commit_metadata_references_the_run(repo):
+def test_commit_metadata_references_the_run(repo: icechunk.Repository) -> None:
     run = _run()
     rs.begin_run(repo, run)
     sid = rs.commit_event(repo, run, _event("e1", "2026-09-05"), _scores())
@@ -64,7 +69,7 @@ def test_commit_metadata_references_the_run(repo):
     assert meta["rule_rev"] == "c3-v4" and meta["event_id"] == "e1"
 
 
-def test_run_branch_is_live_but_main_unchanged_until_publish(repo):
+def test_run_branch_is_live_but_main_unchanged_until_publish(repo: icechunk.Repository) -> None:
     run = _run()
     rs.begin_run(repo, run)
     rs.commit_event(repo, run, _event("e1", "2026-09-05"), _scores())
@@ -77,20 +82,39 @@ def test_run_branch_is_live_but_main_unchanged_until_publish(repo):
     assert {e["id"] for e in rs.list_events(repo, run.week)} == {"e1", "e2"}
 
 
-def test_publish_same_tip_is_idempotent_other_tip_refused(repo):
+def test_publish_same_tip_is_idempotent(repo: icechunk.Repository) -> None:
     run = _run()
     rs.begin_run(repo, run)
     rs.commit_event(repo, run, _event("e1", "2026-09-05"), _scores())
     tip = rs.publish(repo, run)
     assert run.branch not in repo.list_branches()              # retired; the tag pins it
     assert rs.publish(repo, run) == tip                        # re-publish: no-op
-    rs.begin_run(repo, run)                                    # same week re-run branches off main
-    rs.commit_event(repo, run, _event("e2", "2026-09-06"), _scores())
-    with pytest.raises(RuntimeError, match="different snapshot"):
-        rs.publish(repo, run)
+    assert set(repo.list_tags()) == {"2026-W48"}
 
 
-def test_begin_run_resumes_and_keeps_committed_events(repo):
+def test_second_publish_in_a_week_gets_a_revision_tag(repo: icechunk.Repository) -> None:
+    """A weekly re-run in the same ISO week must publish, not raise.
+
+    Icechunk never reuses a tag name (not even a deleted one), so the re-run is
+    tagged ``<week>.2`` and ``main`` moves to it.
+    """
+    first = _run()
+    rs.begin_run(repo, first)
+    rs.commit_event(repo, first, _event("e1", "2026-09-05"), _scores())
+    rs.publish(repo, first)
+    rerun = rs.Run(week="2026-W48", run_id="2026-W48-b", window_start="2026-08-25",
+                   window_end="2026-11-22")
+    rs.begin_run(repo, rerun)                                  # same week: branches off main
+    rs.commit_event(repo, rerun, _event("e2", "2026-09-06"), _scores())
+    tip = rs.publish(repo, rerun)
+    assert set(repo.list_tags()) == {"2026-W48", "2026-W48.2"}
+    assert repo.lookup_tag("2026-W48.2") == tip == repo.lookup_branch("main")
+    assert {e["id"] for e in rs.list_events(repo)} == {"e1", "e2"}
+    assert rerun.branch not in repo.list_branches()
+    assert rs.publish(repo, rerun) == tip                      # retry after success: no-op
+
+
+def test_begin_run_resumes_and_keeps_committed_events(repo: icechunk.Repository) -> None:
     run = _run()
     rs.begin_run(repo, run)
     rs.commit_event(repo, run, _event("e1", "2026-09-05"), _scores())
@@ -100,7 +124,7 @@ def test_begin_run_resumes_and_keeps_committed_events(repo):
     assert {e["id"] for e in rs.list_events(repo, run.branch)} == {"e1"}
 
 
-def test_rescoring_an_event_replaces_it(repo):
+def test_rescoring_an_event_replaces_it(repo: icechunk.Repository) -> None:
     run = _run()
     rs.begin_run(repo, run)
     rs.commit_event(repo, run, _event("e1", "2026-09-05"), _scores(6), blobs={"a": b"1"})
@@ -112,7 +136,7 @@ def test_rescoring_an_event_replaces_it(repo):
         rs.read_blob(repo, "e1", "a", run.branch)
 
 
-def test_documented_zero_event_with_no_rows(repo):
+def test_documented_zero_event_with_no_rows(repo: icechunk.Repository) -> None:
     run = _run()
     rs.begin_run(repo, run)
     rs.commit_event(repo, run, _event("e1", "2026-09-05"), _scores(0),
@@ -121,7 +145,7 @@ def test_documented_zero_event_with_no_rows(repo):
     assert rs.list_events(repo, run.branch)[0]["status"]["aurora"]["status"] == "no-data"
 
 
-def test_prune_window_drops_events_past_the_edge_keeps_undatable(repo):
+def test_prune_window_drops_events_past_the_edge_keeps_undatable(repo: icechunk.Repository) -> None:
     run = _run(start="2026-09-01")
     rs.begin_run(repo, run)
     rs.commit_event(repo, run, _event("old", "2026-08-31"), _scores())
@@ -135,7 +159,7 @@ def test_prune_window_drops_events_past_the_edge_keeps_undatable(repo):
     assert rs.prune_window(repo, run) == []                    # idempotent, no empty commit
 
 
-def test_maintenance_is_a_dry_run_by_default(repo):
+def test_maintenance_is_a_dry_run_by_default(repo: icechunk.Repository) -> None:
     for w in ("2026-W40", "2026-W41", "2026-W42"):
         run = _run(w)
         rs.begin_run(repo, run)
@@ -146,7 +170,20 @@ def test_maintenance_is_a_dry_run_by_default(repo):
     assert not rep["confirm"] and set(repo.list_tags()) == {"2026-W40", "2026-W41", "2026-W42"}
 
 
-def test_repo_size_is_bounded_by_the_window_not_by_history(tmp_path):
+def test_maintenance_treats_revision_tags_as_part_of_their_week(repo: icechunk.Repository) -> None:
+    """``<week>.N`` tags are dropped and kept with their week, never counted as weeks."""
+    for w in ("2026-W40", "2026-W41", "2026-W41", "2026-W42", "2026-W42"):
+        run = rs.Run(week=w, run_id=f"{w}-{len(repo.list_tags())}", window_start="2026-08-25",
+                     window_end="2026-11-22")
+        rs.begin_run(repo, run)
+        rs.commit_event(repo, run, _event(f"e{len(repo.list_tags())}", "2026-09-05"), _scores())
+        rs.publish(repo, run)
+    rep = rs.maintenance(repo, keep_tag_weeks=1)
+    assert rep["tags_dropped"] == ["2026-W40", "2026-W41", "2026-W41.2"]
+    assert rep["tags_kept"] == ["2026-W42", "2026-W42.2"]
+
+
+def test_repo_size_is_bounded_by_the_window_not_by_history(tmp_path: Path) -> None:
     """Roll the 90-day window for 30 weeks (it fills at ~13); with prune + maintenance the repo stays
     flat instead of growing with every week (the owner's retention requirement)."""
     path = str(tmp_path / "repo")
@@ -178,9 +215,23 @@ def test_repo_size_is_bounded_by_the_window_not_by_history(tmp_path):
     assert sizes[-1] < 30 * 4 * 400_000 * 0.7
 
 
-def test_second_writer_is_refused(tmp_path):
+def test_second_writer_is_refused(tmp_path: Path) -> None:
     path = str(tmp_path / "repo")
     with rs.write_lock(path), \
             pytest.raises(RuntimeError, match="another results-store writer"), \
             rs.write_lock(path):
+        pass
+
+
+def test_lock_wait_gives_up_after_wait_s(tmp_path: Path) -> None:
+    """A busy lock never blocks a caller for longer than it asked to wait."""
+    import time
+
+    path = str(tmp_path / "repo")
+    with rs.write_lock(path):
+        t0 = time.monotonic()
+        with pytest.raises(rs.WriterBusy), rs.write_lock(path, wait_s=0.3):
+            pass
+        assert 0.25 <= time.monotonic() - t0 < 2.0
+    with rs.write_lock(path, wait_s=0.3):                     # free again: taken at once
         pass

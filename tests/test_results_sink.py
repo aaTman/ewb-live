@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from pathlib import Path
+from typing import Never
 
 import numpy as np
 import pandas as pd
@@ -16,9 +18,11 @@ from ewb_live.tools import cache_retention, results_parity
 COLS = ["event_id", "event_type", "model", "metric", "lead_time_hours", "value", "init_time"]
 
 
-def _ev(eid: str, end=dt.datetime(2026, 10, 5)) -> Event:
-    return Event(id=eid, event_type="heat_wave", title=f"t {eid}", start=end - dt.timedelta(days=4),
-                 end=end, bbox=(0.0, 10.0, 0.0, 10.0), peak_value=33.0, details={"fill": 0.9})
+def _ev(eid: str, end: dt.datetime = dt.datetime(2026, 10, 5)) -> dict:
+    """One published event record, as ``events_selected.json`` holds it."""
+    e = Event(id=eid, event_type="heat_wave", title=f"t {eid}", start=end - dt.timedelta(days=4),
+              end=end, bbox=(0.0, 10.0, 0.0, 10.0), peak_value=33.0, details={"fill": 0.9})
+    return {**e.to_dict(), "qualified_at": "2026-10-03T00:00:00"}
 
 
 def _rows(eid: str, n: int = 4, seed: int = 0) -> pd.DataFrame:
@@ -30,7 +34,7 @@ def _rows(eid: str, n: int = 4, seed: int = 0) -> pd.DataFrame:
 
 
 @pytest.fixture()
-def env(tmp_path, monkeypatch):
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("EWB_RESULTS_REPO", str(tmp_path / "store"))
     monkeypatch.setenv("EWB_LIVE_RUN_WEEK", "2026-W48")
     monkeypatch.setenv("EWB_LIVE_RUN_ID", "2026-W48-test")
@@ -39,22 +43,22 @@ def env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _open():
+def _open() -> sink_mod.ResultsSink | None:
     return sink_mod.ResultsSink.open(dt.date(2026, 8, 26), dt.date(2026, 11, 24))
 
 
-def test_disabled_by_env(env, monkeypatch):
+def test_disabled_by_env(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EWB_LIVE_RESULTS_STORE", "0")
     assert _open() is None
 
 
-def test_run_identity_from_env_and_window_end_pin(env, monkeypatch):
+def test_run_identity_from_env_and_window_end_pin(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EWB_LIVE_RUN_WINDOW_END", "2026-11-23")
     run = sink_mod.make_run(dt.date(2026, 8, 25), dt.date(2026, 11, 24))
     assert (run.week, run.run_id, run.window_end) == ("2026-W48", "2026-W48-test", "2026-11-23")
 
 
-def test_sync_commits_only_changed_events(env):
+def test_sync_commits_only_changed_events(env: Path) -> None:
     s = _open()
     evs = [_ev("a"), _ev("b")]
     scores = pd.concat([_rows("a"), _rows("b", seed=1)], ignore_index=True)
@@ -68,7 +72,7 @@ def test_sync_commits_only_changed_events(env):
     assert sorted(got["event_id"].unique()) == ["a", "b"] and len(got) == 8
 
 
-def test_sync_drops_events_that_left_the_selection(env):
+def test_sync_drops_events_that_left_the_selection(env: Path) -> None:
     s = _open()
     scores = pd.concat([_rows("a"), _rows("b")], ignore_index=True)
     s.sync([_ev("a"), _ev("b")], scores, {}, force=True)
@@ -76,7 +80,7 @@ def test_sync_drops_events_that_left_the_selection(env):
     assert [e["id"] for e in rs.list_events(s.repo, s.run.branch)] == ["a"]
 
 
-def test_sync_is_throttled_unless_forced(env):
+def test_sync_is_throttled_unless_forced(env: Path) -> None:
     s = _open()
     scores = _rows("a")
     assert s.sync([_ev("a")], scores, {}) == 1
@@ -84,10 +88,10 @@ def test_sync_is_throttled_unless_forced(env):
     assert s.sync([_ev("b")], _rows("b"), {}, force=True) == 1
 
 
-def test_store_failures_never_raise_and_disable_after_three(env, monkeypatch):
+def test_store_failures_never_raise_and_disable_after_three(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     s = _open()
 
-    def boom(*a, **k):
+    def boom(*a: object, **k: object) -> Never:
         raise OSError("disk full")
     monkeypatch.setattr(rs, "commit_event", boom)
     for _ in range(3):
@@ -97,25 +101,25 @@ def test_store_failures_never_raise_and_disable_after_three(env, monkeypatch):
     assert s.sync([_ev("a")], _rows("a"), {}, force=True) == 0             # stays off for the run
 
 
-def test_resumed_run_does_not_recommit_unchanged_events(env):
+def test_resumed_run_does_not_recommit_unchanged_events(env: Path) -> None:
     s1 = _open()
     s1.sync([_ev("a")], _rows("a"), {}, force=True)
     s2 = _open()                                                           # same run id: resume
     assert s2.sync([_ev("a")], _rows("a"), {}, force=True) == 0
 
 
-def _write_results(res, events, scores, viz=True):
+def _write_results(res: Path, events: list[dict], scores: pd.DataFrame, viz: bool = True) -> None:
     res.mkdir(parents=True, exist_ok=True)
-    (res / "events_selected.json").write_text(json.dumps([e.to_dict() for e in events]))
+    (res / "events_selected.json").write_text(json.dumps(events))
     scores[COLS].to_parquet(res / "scores.parquet")
     (res / "meta.json").write_text(json.dumps({"week": "2026-W48"}))
     if viz:
         for e in events:
-            (res / "events" / e.id).mkdir(parents=True, exist_ok=True)
-            (res / "events" / e.id / "viz.json").write_bytes(b'{"id": "%s"}' % e.id.encode())
+            (res / "events" / e["id"]).mkdir(parents=True, exist_ok=True)
+            (res / "events" / e["id"] / "viz.json").write_bytes(b'{"id": "%s"}' % e["id"].encode())
 
 
-def test_attach_publish_and_parity(env):
+def test_attach_publish_and_parity(env: Path) -> None:
     s = _open()
     evs = [_ev("a"), _ev("b")]
     scores = pd.concat([_rows("a"), _rows("b", seed=1)], ignore_index=True)
@@ -132,7 +136,7 @@ def test_attach_publish_and_parity(env):
     assert rep["events"] == 2 and rep["score_rows"] == 8 and rep["viz_blobs"] == 2
 
 
-def test_parity_reports_each_kind_of_drift(env):
+def test_parity_reports_each_kind_of_drift(env: Path) -> None:
     s = _open()
     evs = [_ev("a")]
     scores = _rows("a")
@@ -152,7 +156,56 @@ def test_parity_reports_each_kind_of_drift(env):
         assert frag in probs
 
 
-def test_cache_retention_report_never_counts_undated_entries(tmp_path):
+def test_parity_reports_an_event_record_that_differs(env: Path) -> None:
+    """The store must hold the published record (qualified_at included), not a reduced one."""
+    s = _open()
+    evs = [_ev("a")]
+    s.sync(evs, _rows("a"), {}, force=True)
+    res = env / "results"
+    _write_results(res, evs, _rows("a"))
+    s.attach_files(res, ["a"])
+    s.publish()
+    assert results_parity.compare(res, s.repo, "main")["ok"]
+    _write_results(res, [{**evs[0], "qualified_at": "2026-10-04T00:00:00"}], _rows("a"))
+    probs = results_parity.compare(res, s.repo, "main")["problems"]
+    assert any("event records differ" in p for p in probs)
+
+
+def test_qualified_at_change_is_committed(env: Path) -> None:
+    s = _open()
+    assert s.sync([_ev("a")], _rows("a"), {}, force=True) == 1
+    moved = {**_ev("a"), "qualified_at": "2026-10-04T00:00:00"}
+    assert s.sync([moved], _rows("a"), {}, force=True) == 1
+    assert rs.list_events(s.repo, s.run.branch)[0]["qualified_at"] == "2026-10-04T00:00:00"
+
+
+def test_standalone_pipeline_run_stays_off_the_store(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the weekly (which sets EWB_LIVE_RUN_WEEK) writes run branches.
+
+    A standalone ``pipeline.run`` in a week the weekly already published would
+    otherwise recreate ``run/<week>`` and leave it unpublished.
+    """
+    monkeypatch.delenv("EWB_LIVE_RUN_WEEK")
+    assert _open() is None
+    assert not (env / "store").exists()
+
+
+def test_busy_lock_skips_one_sync_without_waiting_or_disabling(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another writer (a long GC, an operator run) must never stall scoring."""
+    import time
+
+    monkeypatch.setattr(sink_mod, "LOCK_WAIT_S", 0.2)
+    s = _open()
+    with rs.write_lock(s.path):
+        t0 = time.monotonic()
+        for _ in range(4):
+            assert s.sync([_ev("a")], _rows("a"), {}, force=True) == 0
+        assert time.monotonic() - t0 < 5 * sink_mod.LOCK_WAIT_S + 1
+    assert not s.disabled
+    assert s.sync([_ev("a")], _rows("a"), {}, force=True) == 1         # next free sync catches up
+
+
+def test_cache_retention_report_never_counts_undated_entries(tmp_path: Path) -> None:
     c = tmp_path / "cache"
     (c / "fc_parts" / "aurora_2026060100Z_x.zarr").mkdir(parents=True)        # old
     (c / "fc_parts" / "aurora_2026060100Z_x.zarr" / "c").write_bytes(b"x" * 1000)
