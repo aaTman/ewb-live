@@ -9,6 +9,8 @@
 #   /etc/systemd/system/ewb-live-weekly.timer     (Mondays 07:00 UTC, Persistent)
 #   /etc/systemd/system/ewb-live-store.service    (oneshot: MLWP store update)
 #   /etc/systemd/system/ewb-live-store.timer      (daily 05:30 UTC, Persistent)
+#   /etc/systemd/system/ewb-live-viz.service      (oneshot: per-event map catch-up)
+#   /etc/systemd/system/ewb-live-viz.timer        (daily 06:30 UTC, Persistent)
 #
 #   ops/install.sh            install + start (must be root on host 'ewb')
 #   ops/install.sh --status   show what is currently running
@@ -24,6 +26,7 @@ REPO="$(dirname "$OPS_DIR")"
 UNIT_DIR=/etc/systemd/system
 UNITS=(ewb-live-web.service ewb-live-weekly.service ewb-live-weekly.timer
        ewb-live-store.service ewb-live-store.timer
+       ewb-live-viz.service ewb-live-viz.timer
        ewb-live-pipeline.service ewb-live-memguard.service
        ewb-live-freshness.service ewb-live-freshness.timer)
 
@@ -58,9 +61,10 @@ install_units() {
     || { echo "public_scrub_check FAILED — fix leaks above before deploying" >&2; exit 1; }
   render_units
   systemctl enable --now ewb-live-web.service
-  systemctl enable ewb-live-weekly.timer ewb-live-store.timer
+  systemctl enable ewb-live-weekly.timer ewb-live-store.timer ewb-live-viz.timer
   systemctl start ewb-live-weekly.timer 2>/dev/null || true
   systemctl start ewb-live-store.timer 2>/dev/null || true
+  systemctl start ewb-live-viz.timer 2>/dev/null || true
   # scoring lifecycle (stall postmortem 2026-11-07, updated 2026-11-22): the
   # guard and freshness timer always run, while the standalone pipeline unit
   # stays disabled so a reboot/power cut never auto-launches unscheduled

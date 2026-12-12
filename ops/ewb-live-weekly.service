@@ -1,6 +1,8 @@
 [Unit]
 Description=EWB Live weekly refresh cycle (ewb_live.weekly)
 Conflicts=ewb-live-pipeline.service
+# Build the per-event maps the viz step's time budget skipped (ewb-live-viz.service).
+OnSuccess=ewb-live-viz.service
 # One-shot: started by ewb-live-weekly.timer (Mondays 07:00 UTC, Persistent).
 # ewb_live/weekly.py owns its own log file (logs/weekly-<date>.log); stdout and
 # stderr are appended to logs/weekly.log to capture crashes before/around it.
