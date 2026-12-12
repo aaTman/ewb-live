@@ -117,6 +117,9 @@ def main(argv=None) -> int:
         ap.error("choose --all or --events id,id")
     events = [e for e in load_events(build.ROOT)
               if (want and e["id"] in want) or (args.all and e.get("event_type") in types)]
+    # flood maps build in seconds, the other lanes in minutes: floods first, so
+    # a --time-budget-s cut never skips them (W50 skipped 14 behind slow builds)
+    events.sort(key=lambda e: e.get("event_type") != "flood")
     if args.limit:
         events = events[:args.limit]
 
