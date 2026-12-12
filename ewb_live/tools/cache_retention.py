@@ -1,4 +1,4 @@
-"""Cache retention report (SPEC §6 phase 2) — REPORT ONLY, deletes nothing.
+"""Cache retention report (SPEC §6 phase 2). REPORT ONLY: it deletes nothing.
 
     python -m ewb_live.tools.cache_retention [--cache data/cache] [--window-days 90] [--margin-days 30]
 
@@ -23,7 +23,8 @@ _INIT10 = re.compile(r"(?<!\d)(\d{10})Z?(?!\d)")
 _HRES = re.compile(r"^hres_analysis_(\d{10})_(\d{10})_")
 
 
-def _tree_bytes(p: Path) -> int:
+def tree_bytes(p: Path) -> int:
+    """Bytes of every regular file under ``p`` (symlinks are not followed)."""
     total = 0
     stack = [p]
     while stack:
@@ -36,23 +37,25 @@ def _tree_bytes(p: Path) -> int:
     return total
 
 
-def _d(s: str) -> dt.date:
+def init_date(s: str) -> dt.date:
+    """Date of a ``YYYYMMDDHH`` stamp (raises ValueError when it does not parse)."""
     return dt.datetime.strptime(s, "%Y%m%d%H").date()
 
 
-def _entry_date(cache: str, name: str) -> dt.date | None:
+def entry_date(cache: str, name: str) -> dt.date | None:
     """The date an entry is keyed on: init time (fc_parts, subsets), truth end (hres)."""
     try:
         if cache == "truth":
             m = _HRES.match(name)
-            return _d(m.group(2)) if m else None
+            return init_date(m.group(2)) if m else None
         m = _INIT10.search(name)
-        return _d(m.group(1)) if m else None
+        return init_date(m.group(1)) if m else None
     except ValueError:
         return None
 
 
-def _scan(cache_root: Path, sub: str, keep_from: dt.date) -> dict:
+def scan_cache(cache_root: Path, sub: str, keep_from: dt.date) -> dict:
+    """Entry and byte counts of one cache, split into evictable (before ``keep_from``) and undated."""
     root = cache_root / sub
     out = {"entries": 0, "bytes": 0, "evictable_entries": 0, "evictable_bytes": 0,
            "undated_entries": 0, "undated_bytes": 0, "oldest": None}
@@ -62,8 +65,8 @@ def _scan(cache_root: Path, sub: str, keep_from: dt.date) -> dict:
     dirs = [d for m in sorted(root.iterdir()) if m.is_dir() for d in sorted(m.iterdir())] \
         if sub == "subsets" else sorted(root.iterdir())
     for d in dirs:
-        size = _tree_bytes(d) if d.is_dir() else d.stat().st_size
-        date = _entry_date(sub, d.name)
+        size = tree_bytes(d) if d.is_dir() else d.stat().st_size
+        date = entry_date(sub, d.name)
         out["entries"] += 1
         out["bytes"] += size
         if date is None:
@@ -79,10 +82,12 @@ def _scan(cache_root: Path, sub: str, keep_from: dt.date) -> dict:
 
 def report(cache_root: Path, window_days: int = 90, margin_days: int = 30,
            today: dt.date | None = None) -> dict:
+    """Bytes per cache that fall outside ``today - window_days - margin_days``."""
     today = today or dt.datetime.now(dt.UTC).date()
     keep_from = today - dt.timedelta(days=window_days + margin_days)
-    rep = {"today": str(today), "keep_from": str(keep_from), "policy": f"window {window_days} d + margin {margin_days} d",
-           "caches": {s: _scan(cache_root, s, keep_from) for s in ("subsets", "fc_parts", "truth")}}
+    rep = {"today": str(today), "keep_from": str(keep_from),
+           "policy": f"window {window_days} d + margin {margin_days} d",
+           "caches": {s: scan_cache(cache_root, s, keep_from) for s in ("subsets", "fc_parts", "truth")}}
     rep["evictable_gb"] = round(sum(c["evictable_bytes"] for c in rep["caches"].values()) / 1e9, 2)
     rep["note"] = ("truth/era5.zarr is one mirror array, not per-day entries: its time extent is "
                    "reported by the mirror manifest, not here")
