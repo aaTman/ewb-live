@@ -69,12 +69,15 @@ import time
 from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from pathlib import Path
-from typing import Iterable, Literal
+from typing import TYPE_CHECKING, Any, Iterable, Literal
 
 import numpy as np
 import xarray as xr
 
 from . import mlwp_common as C
+
+if TYPE_CHECKING:
+    import icechunk
 
 DEFAULT_REPO = os.environ.get("EWB_MLWP_REPO", "data/icechunk/cira_mlwp")
 BRANCH = "main"
@@ -776,9 +779,92 @@ def open_init(
 
 
 # -------------------------------------------------------------------------- builder
-def _combine(vds_list: list[xr.Dataset]) -> xr.Dataset:
+#: codecs whose ``level`` only changes how data was compressed, never how it decodes
+LEVEL_ONLY_CODECS = frozenset({"numcodecs.zlib", "numcodecs.gzip", "gzip"})
+
+
+def codec_key(codecs: Iterable[Any]) -> tuple:
+    """Codec pipeline as comparable data, with decode-irrelevant ``level`` dropped."""
+    out = []
+    for c in codecs:
+        d = c.to_dict() if hasattr(c, "to_dict") else dict(c)
+        cfg = dict(d.get("configuration") or {})
+        if d.get("name") in LEVEL_ONLY_CODECS:
+            cfg.pop("level", None)
+        out.append((d.get("name"), tuple(sorted(cfg.items()))))
+    return tuple(out)
+
+
+def group_codecs(session: icechunk.Session, group: str) -> dict:
+    """``{variable: codec pipeline}`` of the arrays already stored in ``group``."""
+    import zarr
+
+    grp = zarr.open_group(session.store, path=group, mode="r")
+    return {name: arr.metadata.codecs for name, arr in grp.arrays()}
+
+
+def harmonize_codecs(vds_list: list[xr.Dataset], reference: dict | None = None) -> list[xr.Dataset]:
+    """Make each variable declare one codec pipeline when files differ only in level.
+
+    CIRA re-encoded the bucket with zlib level 1 (was 4) from ~2026-11-29, including
+    re-uploads of old inits. virtualizarr refuses to concatenate or append arrays
+    whose codec lists differ, which stopped every store update. Zlib decoding ignores
+    the level, so refs written at level 1 decode correctly under a level-4 pipeline.
+    The pipeline used is ``reference[var]`` (the stored group's, when appending) or
+    the first file's. Any other codec difference is left alone and still raises.
+    """
+    import dataclasses
+
+    from virtualizarr.manifests import ManifestArray
+
+    if not vds_list:
+        return vds_list
+    out = [v.copy() for v in vds_list]
+    for name in vds_list[0].data_vars:
+        first = vds_list[0][name].data
+        if not isinstance(first, ManifestArray):
+            continue
+        ref = (reference or {}).get(name, first.metadata.codecs)
+        want = codec_key(ref)
+        for v in out:
+            ma = v[name].data
+            if (not isinstance(ma, ManifestArray) or tuple(ma.metadata.codecs) == tuple(ref)
+                    or codec_key(ma.metadata.codecs) != want):
+                continue
+            md = dataclasses.replace(ma.metadata, codecs=tuple(ref))
+            v[name] = v[name].copy(data=ManifestArray(metadata=md, chunkmanifest=ma.manifest))
+    return out
+
+
+def check_appendable(session: icechunk.Session, group: str, ds: xr.Dataset,
+                     append_dim: str = "init_time") -> None:
+    """Run virtualizarr's own append checks before anything is written.
+
+    ``to_icechunk(mode="a")`` runs the same checks per variable, but only while it
+    writes, so a refusal there would fail the whole update. The layout signature
+    ignores codecs, so a codec change at an unchanged layout (zlib to blosc, say)
+    still arrives here as an append to the old era group.
+
+    Raises:
+        NotImplementedError: A variable's codecs differ from the stored array's.
+        ValueError: A variable's dtype, chunks, rank or encoding differ.
+    """
+    import zarr
+    from virtualizarr.manifests import ManifestArray
+    from virtualizarr.writers.icechunk import check_compatible_arrays, check_compatible_encodings
+
+    grp = zarr.open_group(session.store, path=group, mode="r")
+    for name, var in ds.data_vars.items():
+        if not isinstance(var.data, ManifestArray) or name not in grp:
+            continue
+        stored = grp[name]
+        check_compatible_arrays(var.data, stored, list(var.dims).index(append_dim))
+        check_compatible_encodings(var.encoding, stored.attrs)
+
+
+def _combine(vds_list: list[xr.Dataset], reference: dict | None = None) -> xr.Dataset:
     ds = xr.combine_nested(
-        vds_list,
+        harmonize_codecs(vds_list, reference),
         concat_dim="init_time",
         coords="minimal",
         compat="override",
@@ -968,7 +1054,22 @@ def sync(
                         for _, v in chunk
                     )
                     continue
-                ds = _combine([v for _, v in chunk])
+                try:  # nothing is written before this, so a refusal is safe
+                    ref = group_codecs(session, target) if mode == "a" else None
+                    ds = _combine([v for _, v in chunk], reference=ref)
+                    if mode == "a":
+                        check_appendable(session, target, ds)
+                except (NotImplementedError, ValueError) as e:
+                    why = f"cannot combine era {sig}: {type(e).__name__}: {str(e)[:300]}"
+                    recs = [{"url": v.attrs.get("cira_object"), "error": why}
+                            for _, v in chunk]
+                    summary["refused"].extend(recs)
+                    summary["skipped"].extend(recs)
+                    rec["status"] = "refused: era cannot be combined"
+                    if verbose:
+                        print(f"  REFUSED {model} era {sig}: {why}",
+                              file=sys.stderr, flush=True)
+                    continue
                 ds.vz.to_icechunk(
                     session.store, group=target, mode=mode,
                     append_dim="init_time" if mode == "a" else None,
@@ -1302,7 +1403,16 @@ def _backfill_batch(model: str, inv: dict, staging: str, pool: _Pool,
                 skipped.extend({"url": v.attrs.get("cira_object"),
                                 "error": "cannot append interior batch"} for _, v in chunk)
                 continue
-            ds = _combine([v for _, v in chunk])
+            try:  # nothing is written before this, so a refusal is safe
+                ref = group_codecs(session, target) if mode == "a" else None
+                ds = _combine([v for _, v in chunk], reference=ref)
+                if mode == "a":
+                    check_appendable(session, target, ds)
+            except (NotImplementedError, ValueError) as e:
+                refused = f"era {sig}: cannot combine: {type(e).__name__}: {str(e)[:300]}"
+                skipped.extend({"url": v.attrs.get("cira_object"), "error": refused}
+                               for _, v in chunk)
+                continue
             ds.vz.to_icechunk(session.store, group=target, mode=mode,
                               append_dim="init_time" if mode == "a" else None,
                               validate_containers=True)

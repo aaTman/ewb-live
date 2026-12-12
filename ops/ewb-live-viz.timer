@@ -1,0 +1,11 @@
+[Unit]
+Description=EWB Live per-event map catch-up daily timer (06:30 UTC)
+
+[Timer]
+OnCalendar=*-*-* 06:30:00 UTC
+Persistent=true
+RandomizedDelaySec=0
+Unit=ewb-live-viz.service
+
+[Install]
+WantedBy=__WANTED_BY__

@@ -62,10 +62,19 @@ def test_scan_reports_a_failed_read(monkeypatch):
     assert st["lane"] == "midlat_cyclone" and st["rule_rev"] == M.RULE_REV
 
 
-def test_scan_reports_missing_source_data(monkeypatch):
+def test_scan_reports_missing_source_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No MSLP frames: report no-data without reading the orography.
+
+    An uncached orography read peaks at ~17 GB of ARCO decode buffers. With no
+    frames there is nothing to screen, and this "offline" test used to do that
+    read whenever data/cache/mlc held no copy: the 8 GB CI runner was
+    OOM-killed here on 2026-12-12.
+    """
     monkeypatch.setattr(mlc_era5, "read_mslp_window",
                         lambda *a, **k: ([], np.zeros((0, 0, 0), np.float32),
                                          np.zeros(0), np.zeros(0)))
+    monkeypatch.setattr(mlc_era5, "load_orography",
+                        lambda *a, **k: pytest.fail("read the orography with no MSLP frames"))
 
     assert M.scan_mlc_events(dt.date(2099, 1, 1), dt.date(2099, 1, 31)) == []
     st = M.lane_status()

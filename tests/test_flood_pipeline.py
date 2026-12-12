@@ -14,6 +14,7 @@ import concurrent.futures as cf
 import dataclasses
 import datetime as dt
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -468,3 +469,55 @@ def test_run_groups_pairs_per_lane_key_and_runs_one_pool_each(
     perf = json.loads((results_tree / "perf.json").read_text())["perf"]
     assert set(perf) >= {"lane_flood", "lane_tc"}
     assert perf["lane_flood"]["pairs_done"] == 2 and perf["lane_tc"]["pairs_done"] == 3
+
+
+# ------------------------------------------------- run() -> results store hook ---
+@pytest.fixture
+def recording_sink(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Replace the results-store sink with one that records every sync call."""
+    from ewb_live import results_sink
+
+    calls: list[dict] = []
+
+    class RecordingSink:
+        @classmethod
+        def open(cls, start: dt.date, end: dt.date) -> "RecordingSink":
+            return cls()
+
+        def sync(self, events: list, scores: pd.DataFrame, pair_status: dict, *,
+                 force: bool = False, min_interval_s: float = 30.0) -> int:
+            calls.append({"events": events, "force": force, "pair_status": dict(pair_status)})
+            return 0
+
+    monkeypatch.setattr(results_sink, "ResultsSink", RecordingSink)
+    return calls
+
+
+def test_final_output_write_forces_the_store_sync_on_an_incomplete_run(
+        results_tree: Path, fake_flood_lane: tuple, recording_sink: list[dict],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last publish of an unfinished run must reach the store, not be throttled away."""
+    ev, _plan, _holder = fake_flood_lane
+    _patch_run(monkeypatch, [ev], MODELS + ["aurora"])
+    monkeypatch.setattr(pipeline, "run_lanes", lambda pairs, **kw: {"abort": True})
+    pipeline.run(days=90, top_n=15)
+    meta = json.loads((results_tree / "results" / "meta.json").read_text())
+    assert meta["full_run_complete"] is False
+    assert recording_sink[-1]["force"] is True
+    published = json.loads((results_tree / "results" / "pair_status.json").read_text())
+    assert recording_sink[-1]["pair_status"] == published
+
+
+def test_store_receives_the_published_event_records(
+        results_tree: Path, fake_flood_lane: tuple, recording_sink: list[dict],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store copy of an event is the events_selected.json record (qualified_at included)."""
+    ev, _plan, _holder = fake_flood_lane
+    _patch_run(monkeypatch, [ev], MODELS)
+    real = pipeline.run_lanes
+    monkeypatch.setattr(pipeline, "run_lanes",
+                        lambda pairs, **kw: real(pairs, executor_factory=_threads(2), poll_s=0.05, **kw))
+    assert pipeline.run(days=90, top_n=15) == 0
+    published = json.loads((results_tree / "results" / "events_selected.json").read_text())
+    assert json.loads(json.dumps(recording_sink[-1]["events"])) == published   # the store keeps JSON
+    assert "qualified_at" in recording_sink[-1]["events"][0]

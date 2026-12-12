@@ -227,6 +227,15 @@ Incremental: re-runs reuse cached scores; only new events/inits are computed.
      model at a selected lead). AR visual = IVT map + observed AR mask contour + forecast mask overlap.
      Presentation reference: https://windbornesystems.com/blog/introducing-windborne-weather-events
   Also reference dynamical.org scorecards and WeatherBench 2 scorecards for conventions.
+- **Event-density map layer (owner 2026-11-24):** an opt-in layer under the raw shading that paints,
+  per 2.5° cell, how many events of the current type tab (All = every type) cover that cell over the
+  whole shown window, counting event `bbox` footprints from `global_timeline.json` (region-filtered,
+  dateline-aware, full-band boxes skipped). The top of the ramp is the busiest cell in the current
+  view, so the scale rescales with the tab, the Region view and the window; a legend control turns
+  the layer on and sets the minimum visible count (default 1, cells below it stay unpainted). It is a
+  "where is the action" guide, not a measurement: a bounding box over-counts around its real
+  footprint. State rides the URL (`#dens=1`, `#densmin=N`); the grid maths lives in
+  `dashboard/density.js` (pure, tested in node by `tests/test_density_js.py`).
 - **Methodology explainer (About dialog, owner 2026-11-10):** the About dialog is the page that
   explains the detection criteria — the daily rule plus the five tracker steps (group / seed /
   qualify / follow / end) with the numbers the detector actually uses, then a collapsed
@@ -252,3 +261,94 @@ snapshot to data/results/history/<YYYY-WW>/ so week-over-week changes are viewab
 meta.json gains: `cycle: "weekly"`, `week` (ISO year-week), `next_update` (UTC ISO).
 Entry point: `python -m ewb_live.weekly` (orchestrates steps 1–5, logs to logs/weekly-<date>.log,
 non-zero exit on failure, safe to re-run).
+- **Store step is not fatal (2026-12-11).** A failed `mlwp_icechunk update` is logged and the cycle
+  goes on with the last committed store snapshot (detection needs no forecasts). The run then exits
+  2 (`EXIT_DEGRADED`: published, one step degraded) instead of 0. Before this, one store crash
+  (CIRA's zlib level change, 2026-11-29) skipped detection and publishing for W49 and W50.
+- **Run-status flag file:** `data/weekly_status.json` (outside the served tree) holds `status`
+  (`running` | `complete` | `degraded` | `failed`), `complete` (true only once the week is
+  published), the current `step`, `degraded[]`, `error`, `exit_code`, `pid`, `started`,
+  `updated` and `finished`. Monitors read this file. A `running` file whose `pid` is gone means
+  the run was killed (OOM, timeout, reboot).
+- **Map catch-up (2026-12-12).** The weekly's viz step stops starting map builds after 3,900 s,
+  so the week publishes on time. Builds run one at a time. Flood maps take seconds; heat, freeze,
+  cold snap and AR maps take 1 to 11 minutes. A week with many new events therefore left maps
+  unbuilt until the next weekly (W48: 73 skipped, W50: 48). Flood maps now build first.
+  `ewb-live-viz.service` (`python -m ewb_live.viz --all`, no budget, then the leak gate) builds
+  the rest. It starts when the weekly unit succeeds (`OnSuccess=`) and daily at 06:30 UTC.
+  serve.py answers 204 for an unbuilt `viz.json`; the dashboard reads that as "not built yet".
+
+### 6. Results store: versioned Icechunk repo (`ewb_live/stores/results_icechunk.py`)
+Replaces "dump `data/results/*.json` at the end of the run". Rollout is phased; this section is the
+contract for all phases. **Phase 1 (this change) ships the store module + tests only: nothing in
+the pipeline, server or dashboard reads or writes it yet.**
+
+**Repo.** Its own repo (`EWB_RESULTS_REPO`, default `data/icechunk-results`, local filesystem), separate
+from the MLWP *reference* store of §5 (that one is refs only; this one holds real data). Single writer:
+the pipeline collector process commits; scoring workers never touch the repo; a flock guards against
+a second writer. A writer waits for the lock for a bounded time only (a scoring sync 2 s, then it skips
+that sync, which the next sync catches up), so a long GC or operator run never stalls scoring.
+
+**Layout.** `/events/<id>/` holds the event record + per-model status (attrs), `scores/<col>` (columns of
+`SCORE_COLUMNS` minus the per-event constants), `blobs/<name>` (uint8 bytes, e.g. `viz.json`) and
+`grids/<name>` (n-D arrays: masks, gridded data). Root attrs carry `schema`, `window` and `run`.
+
+**One commit per event.** The collector commits each finished event in ONE transaction on branch
+`run/<ISO-week>` (event record, score rows, blobs, grids, including documented-zero events with no
+rows). Commit metadata references the weekly run: `week`, `run_id`, `rule_rev` (`TRACK_RULE_REV`),
+`code_sha`, `event_id`. Rescoring overwrites the event's subtree atomically; readers never see a
+half-written event. `begin_run` is idempotent, so a resumed run keeps what it already committed.
+
+**Live vs published.** `main` = published. The run branch is the live view while the week is in
+progress (the site may show "W48 in progress, n/N events"; rankings over a partial set are labelled
+provisional). `publish` tags the run tip `<ISO-week>`, fast-forwards `main` to it and retires the run
+branch (the tag keeps the snapshot). A second publish in the same week (a weekly re-run) is tagged
+`<ISO-week>.2`, then `.3`: Icechunk never reuses a tag name, not even a deleted one. History snapshots (`data/results/history/<YYYY-WW>/`) become
+those tags. One failed event is a status row, not a reason to withhold the other events.
+
+**Retention: the store holds the rolling window, not history.**
+1. *Logical:* every run `prune_window` drops events whose `end` is before the window start (a normal
+   commit; events that cannot be dated are kept).
+2. *Physical:* `maintenance` (dry run unless `confirm=True`) drops the tags of every week beyond the
+   newest `EWB_RESULTS_KEEP_TAG_WEEKS` weeks (default 12; a week's `.N` re-run tags go with it), retires stale unpublished run branches older than the
+   oldest kept week, expires snapshots older than `EWB_RESULTS_SNAPSHOT_KEEP_DAYS` (default 14) and
+   garbage-collects what nothing references. Branch tips and kept tags are never expired. Size is
+   therefore ~ the 90-day window plus retained tags' deltas; `tests/test_results_icechunk.py` rolls
+   30 weeks and asserts the repo stays flat once the window is full.
+3. *Owner rule:* physical deletion stays opt-in. The weekly may only call `maintenance(confirm=True)`
+   once the owner has approved it; until then it runs the dry run and logs the report.
+
+**Cache bounding (phase 2 deliverable).** The big caches must be bounded by the same window, never
+significantly larger week over week: `data/cache/subsets` already evicts by init time
+(`sources/cache.py`, 120 d); `fc_parts` and the `truth` ERA5 mirror have no eviction today and get a
+window-keyed policy (window start minus a margin) with a dry-run report first. Deletion needs the
+same owner approval as above.
+
+**Phase 2 (dual-write): behaviour.** `pipeline._write_outputs` (already called after every job) calls
+`results_sink.ResultsSink.sync`, which commits every event whose content hash (published event record
+as in `events_selected.json`, including `qualified_at` + rows + public pair status) changed, to branch
+`run/<week>`; selection churn is dropped with one `retain_only` commit. Syncs are throttled to one per
+30 s, except the serial-retry and final writes, which always sync (an incomplete run still reaches the
+store whole). After the final public leak gate passes (never before: the gate can quarantine a file,
+not a tagged snapshot) `weekly` attaches `events/<id>/viz.json` and the run docs
+(`events_selected`, `curation`, `events`, `global_timeline`, `meta`, `scorecard`, `scorecard_by_region`,
+`pair_status`, `tc_wind`), prunes to the window, publishes (tag + `main`) and logs
+`tools/results_parity` (store vs files: ids, event records, score rows, docs, viz bytes). Everything is best-effort: a
+store failure logs a warning (three in a row disable the sink for the run) and never fails the run or
+changes a file. `EWB_LIVE_RESULTS_STORE=0` turns it off; run identity comes from
+`EWB_LIVE_RUN_WEEK` / `EWB_LIVE_RUN_ID` / `EWB_LIVE_RUN_WINDOW_END` (weekly pins them so a run that
+crosses midnight stays one run). Only the weekly writes the store: a standalone `pipeline.run` (no
+`EWB_LIVE_RUN_WEEK`) skips it, so it never recreates an already published week's run branch. `maintenance` runs as a DRY RUN every publish and is only applied
+when the owner sets `EWB_RESULTS_MAINTENANCE_CONFIRM=1`.
+
+**Cache bounding, measured 2026-11-24** (`python -m ewb_live.tools.cache_retention`, report only):
+`subsets` 118 GB and `fc_parts` 59 GB are keyed by init time and the caches are only ~4 months old, so
+nothing is evictable yet (window + 30 d margin = 120 d); `subsets` evicts itself, `fc_parts` does not and
+needs the same init-time eviction before it passes 120 d (about 15 GB/month of growth otherwise). The ERA5
+mirror (`truth/era5.zarr`, 51 GB for 116 days, ~3 GB/week) only grows forward and is the one unbounded
+cache; trimming it means rewriting the time axis (rolling rebuild), designed in phase 3.
+
+**Phases.** (1) store module + spec + tests [this change]; (2) dual-write: the collector commits each
+event to the store while the existing files are still written, parity-checked; cache retention report;
+(3) `serve.py` materialises the unchanged `/data/results/*` URL contract from the store, live banner,
+backfill W45–W47 from `history/` as tags; (4) retire the end-of-run dump paths.
