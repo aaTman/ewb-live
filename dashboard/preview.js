@@ -24,7 +24,7 @@
   const switcher = el('div', 'preview-switch',
     '<button id="preview-world">World</button><button id="preview-area">Event area</button>');
   const world = switcher.firstChild, local = switcher.lastChild;
-  let zoom = true, first = true, area = null;
+  let zoom = false, first = true, area = null;
   world.onclick = () => { zoom = false; MergedMap.redraw(); };
   local.onclick = () => { zoom = true; MergedMap.redraw(); };
 

@@ -38,12 +38,13 @@ def test_story_preview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 			assert "16.2%" in page.inner_text("#preview-focus")
 			assert "44.8 °C" in page.inner_text("#preview-focus")
 			assert "Peak daily-mean" in page.inner_text("#preview-focus")
-			focused = page.locator(".gm-bbox").bounding_box()
-			page.click("#preview-world")
+			assert page.get_attribute("#preview-world", "aria-pressed") == "true"
 			world = page.locator(".gm-bbox").bounding_box()
-			assert focused and world and focused["width"] > 2 * world["width"]
 			page.click("#preview-area")
-			assert page.locator(".gm-bbox").bounding_box() == focused
+			focused = page.locator(".gm-bbox").bounding_box()
+			assert focused and world and focused["width"] > 2 * world["width"]
+			page.click("#preview-world")
+			assert page.locator(".gm-bbox").bounding_box() == world
 			page.locator("#event-table tr[data-id=hw-iberia-0810]").click()
 			assert "16.2%" in page.inner_text("#preview-detail")
 			page.select_option("#preview-detail select", "24")
