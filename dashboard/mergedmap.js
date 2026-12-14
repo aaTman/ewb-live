@@ -865,6 +865,7 @@
       if (t) t.focus({ preventScroll: true });
     }
     if (typeof window.onMapEvents === 'function') window.onMapEvents(active.map((e) => e.id), Array.from(sel));
+    window.EwbPreview?.frame(proj, fit, region, mapRowState);
     // the canvas describes what the CANVAS paints (layers + boxes); a track
     // lane is a separate layer with its own aria-label on #gm-track-marks
     const boxed = active.filter((e) => !isTrack(e));

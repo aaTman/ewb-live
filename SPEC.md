@@ -6,6 +6,13 @@ defaults, (2) scores AI weather models + IFS HRES on those events with EWB defau
 (3) shows a scorecard comparing models. Reference UX: Brightband's operational WeatherBench
 dashboard (research it on the web: brightband.com, github.com/brightbandtech).
 
+## Dashboard preview
+
+`/preview.html` uses the same dashboard, event data, weather layers, weekly snapshots and scores as `/`.
+Only the preview loads the extra presentation assets. It shows the frame time, active events, geographic labels,
+and an event comparison by lead time. It uses the published headline metric and marks events without scores.
+The preview does not start a pipeline or write data. The main dashboard stays at `/`.
+
 ## Ground rules for all agents
 - Python project managed by `uv` at repo root (`pyproject.toml`, Python 3.11+). Package: `ewb_live/`.
 - Install EWB from source: `github.com/brightbandtech/ExtremeWeatherBench` (read its code;

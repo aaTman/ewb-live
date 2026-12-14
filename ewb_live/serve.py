@@ -241,7 +241,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def _serve_index(self) -> bool:
         """index.html with the public-URL tokens resolved (or their tags dropped)."""
         path = self.path.split("?", 1)[0]
-        if path not in ("/", "/index.html"):
+        if path not in ("/", "/index.html", "/preview.html"):
             return False
         try:
             with open(os.path.join(DASHBOARD_DIR, "index.html"), encoding="utf-8") as fh:
@@ -252,6 +252,13 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             html = html.replace("%PUBLIC_URL%", PUBLIC_URL)
         else:
             html = "".join(ln for ln in html.splitlines(keepends=True) if "%PUBLIC_URL%" not in ln)
+        if path == "/preview.html":
+            html = html.replace(
+                "</head>",
+                '<meta name="robots" content="noindex">'
+                '<link rel="stylesheet" href="preview.css">'
+                '<script src="preview.js" defer></script></head>',
+            )
         html = _version_assets(html)   # ?v=<mtime> on our own top-level css/js
         body = html.encode("utf-8")
         self.send_response(200)

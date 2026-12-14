@@ -2984,6 +2984,7 @@ function selectEvent(id, fromMap, nav) {
     paintDetailHeader(ev);
   });
   renderEventMini(ev);
+  window.EwbPreview?.detail(ev);
   /* a11y: the row that had focus is hidden by now, which dropped focus to
      <body>; land on the detail heading (not for same-event re-renders such as
      a theme flip, which must not steal focus from the theme button) */
