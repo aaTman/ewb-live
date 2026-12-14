@@ -2548,12 +2548,8 @@ function eventPlaceName(ev, viz) {
   return String(viz ? eventRegion(ev, viz) : eventNameRegion(ev)).split(',')[0];
 }
 
-/* Band 1 fact pills: four labelled values — dates+length, the peak, the place,
-   the source/status — identical in shape for all seven lanes. */
-function detailMetaChips(ev, viz) {
+function eventPeak(ev, viz) {
   const d = ev.details || {};
-  const short = (iso) => fmtDate(iso).replace(/, \d{4}$/, '');
-  const days = eventDurationDays(ev);
   const num = (v) => (Number.isFinite(v)
     ? (Math.abs(v) >= 100 ? Math.round(v).toLocaleString('en-US') : v.toFixed(1)) : null);
   const extra = [];
@@ -2598,6 +2594,16 @@ function detailMetaChips(ev, viz) {
         if (Number.isFinite(run)) extra.push(`${run} d max run`);
       }
   }
+  return { peakLabel, peakValue, extra };
+}
+
+/* Band 1 fact pills: four labelled values — dates+length, the peak, the place,
+   the source/status — identical in shape for all seven lanes. */
+function detailMetaChips(ev, viz) {
+  const d = ev.details || {};
+  const short = (iso) => fmtDate(iso).replace(/, \d{4}$/, '');
+  const days = eventDurationDays(ev);
+  const { peakLabel, peakValue, extra } = eventPeak(ev, viz);
   const placeFull = String(viz ? eventRegion(ev, viz) : eventNameRegion(ev));
   const title = eventPlaceName(ev, viz);
   /* The title already IS the place, so the pill only earns its seat with what the

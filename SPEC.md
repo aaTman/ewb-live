@@ -11,6 +11,8 @@ dashboard (research it on the web: brightband.com, github.com/brightbandtech).
 `/preview.html` uses the same dashboard, event data, weather layers, weekly snapshots and scores as `/`.
 Only the preview loads the extra presentation assets. It shows the frame time, active events, geographic labels,
 and an event comparison by lead time. It uses the published headline metric and marks events without scores.
+The preview opens on an active event with a 72-hour score when available. Users can switch between
+the event area and the full map. Events that cross the date line keep the full map.
 The preview does not start a pipeline or write data. The main dashboard stays at `/`.
 
 ## Ground rules for all agents

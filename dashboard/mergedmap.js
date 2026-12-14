@@ -291,6 +291,7 @@
   }
 
   /* ---------------- projection / fit ---------------- */
+  let focusArea = null;
   function fitProjection() {
     const wrap = $('#raw-map-wrap');
     const W = Math.max(240, wrap.clientWidth);
@@ -317,10 +318,11 @@
        region's corner bbox — MultiPoint, because Equal Earth is monotone in
        both axes so the corners' bounds ARE the region's bounds. Canvas size
        stays sphere-based: switching regions never reflows the page. */
-    proj.fitExtent([[PAD, PAD], [W - PAD, H - PAD]], region ? {
+    const view = focusArea || region;
+    proj.fitExtent([[PAD, PAD], [W - PAD, H - PAD]], view ? {
       type: 'MultiPoint',
-      coordinates: [[region.lon[0], region.lat[0]], [region.lon[1], region.lat[0]],
-                    [region.lon[0], region.lat[1]], [region.lon[1], region.lat[1]]],
+      coordinates: [[view.lon[0], view.lat[0]], [view.lon[1], view.lat[0]],
+                    [view.lon[0], view.lat[1]], [view.lon[1], view.lat[1]]],
     } : { type: 'Sphere' });
     path = d3.geoPath(proj);
     fit = { W, H };
@@ -775,7 +777,11 @@
   }
 
   function toggleSel(id) {
-    if (sel.has(id)) sel.delete(id); else sel.add(id);
+    if (sel.has(id)) sel.delete(id);
+    else {
+      if (window.EwbPreview) sel.clear();
+      sel.add(id);
+    }
     writeUrl(true); render();
   }
 
@@ -865,7 +871,7 @@
       if (t) t.focus({ preventScroll: true });
     }
     if (typeof window.onMapEvents === 'function') window.onMapEvents(active.map((e) => e.id), Array.from(sel));
-    window.EwbPreview?.frame(proj, fit, region, mapRowState);
+    window.EwbPreview?.frame(proj, fit, focusArea || region, mapRowState);
     // the canvas describes what the CANVAS paints (layers + boxes); a track
     // lane is a separate layer with its own aria-label on #gm-track-marks
     const boxed = active.filter((e) => !isTrack(e));
@@ -1266,6 +1272,13 @@
   let renderSeq = 0;
   function render() {
     if (!mounted || !raw) return;
+    if (window.EwbPreview && tl) {
+      const area = EwbPreview.viewport(activeEvents(), sel);
+      if (area !== focusArea) {
+        focusArea = area;
+        fitProjection();
+      }
+    }
     const seq = ++renderSeq;
     const ts = raw.frames[idx];
     $('#raw-slider').value = String(idx);
@@ -2000,7 +2013,7 @@
       `${region ? region.label : 'Global'} events and raw detector output \u2014 last 90 days`);
   }
 
-  window.MergedMap = { mount, urlParams, applyUrl,
+  window.MergedMap = { mount, urlParams, applyUrl, redraw: render,
     preview,
     isLegendOpen: () => legOpen,
     closeLegend: (refocus) => setLegOpen(false, refocus),
