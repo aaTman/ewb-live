@@ -1,0 +1,57 @@
+.preview-line { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.preview-banner { background:var(--tint); padding:8px 4%; border-bottom:1px solid var(--border); }
+.preview-banner a { color:var(--text); }
+.preview-clock { font-size:19px; font-weight:600; margin-bottom:9px; }
+.preview-clock b { font-size:14px; color:var(--text-dim); }
+.preview-key { display:flex; flex-wrap:wrap; gap:6px 16px; color:var(--text-dim); padding:8px 0; font-size:12px; }
+.preview-line[hidden], .preview-key[hidden], .preview-panel[hidden] { display:none; }
+.preview-panel { padding:16px; border:1px solid var(--border); border-radius:10px; margin:14px 0; }
+.preview-panel .preview-line + .preview-line { margin-top:10px; }
+.preview-panel strong { font-size:17px; }
+.preview-panel p { margin:10px 0; }
+.preview-row { display:grid; grid-template-columns:minmax(90px, 26%) 1fr 70px; gap:8px; align-items:center;
+  font-size:13px; padding:3px 0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.preview-bar { height:8px; border-radius:2px; background:#32978a; }
+.preview-bar.baseline { background:var(--ink-muted); }
+.preview-labels { pointer-events:none; font-size:12px; text-anchor:middle; fill:var(--text-dim);
+  stroke:var(--bg); stroke-width:3px; paint-order:stroke; }
+#gm-boxes .gm-ev.sel .gm-bbox { stroke-width:3px; fill-opacity:.06; }
+#gm-boxes .gm-ev.dim .gm-bbox { stroke-opacity:.3; fill-opacity:.02; }
+#preview-events:not([hidden]) { display:flex; overflow-x:auto; gap:6px; padding:4px 0 8px; }
+#preview-events button { flex:none; padding:6px 10px; border-radius:6px; border:1px solid var(--border);
+  background:var(--bg-panel); color:var(--text); cursor:pointer; }
+#preview-events button[aria-pressed=true] { background:var(--text); color:var(--bg); }
+
+/* Event area and forecast stay together above the full event catalogue. */
+.preview-selected:not(:has(#global-sec.hidden)) #events-sec { grid-column:1/-1; }
+.preview-selected:not(:has(#global-sec.hidden)) #events-sec .evlist { position:static; }
+.preview-selected:not(:has(#global-sec.hidden)) #events-sec .table-wrap.tall { max-height:440px; }
+#global-sec.hidden + #preview-focus, .detail-open #preview-focus { display:none; }
+#preview-focus { margin:0; background:var(--bg-panel); border-radius:16px; padding:20px; min-width:0; }
+#preview-focus strong { font-size:21px; line-height:1.2; letter-spacing:-.6px; }
+#preview-focus small { color:var(--text-dim); font-size:12px; }
+.preview-peak { display:flex; flex-wrap:wrap; gap:12px; align-items:baseline; font-size:32px; font-weight:600; margin:14px 0; }
+.preview-caption { padding-top:16px; border-top:1px solid var(--border); margin:0 0 12px;
+  font:600 11px var(--font-mono); letter-spacing:1.2px; text-transform:uppercase; color:var(--text-dim); }
+.preview-panel p { font-size:16px; line-height:1.45; margin:16px 0; font-weight:500; }
+.preview-row { grid-template-columns:minmax(106px,35%) 1fr 58px; padding:5px 0; font-size:12px; }
+.preview-row:first-of-type .preview-bar:not(.baseline) { background:#107367; }
+.preview-labels path { fill:none; stroke:var(--text-dim); stroke-width:.7; opacity:.45; }
+.preview-labels text { font-size:12px; font-weight:500; letter-spacing:.7px; }
+.preview-switch { display:flex; padding:3px; background:var(--tint); border-radius:9px; }
+.preview-switch button { background:transparent; color:var(--text); border:none; border-radius:7px;
+  padding:7px 12px; font:500 13px var(--font-sans); cursor:pointer; }
+.preview-switch button[aria-pressed=true], #preview-events button[aria-pressed=true] { background:#244340; color:#fff; }
+.preview-switch button:disabled { opacity:.5; cursor:default; }
+#preview-events button { text-align:left; padding:9px 13px; font-weight:600; font-size:14px; }
+#preview-events small { display:block; font-weight:400; font-size:11px; margin-top:4px; }
+#raw-map-wrap { border-radius:14px; }
+.preview-banner { background:#203b38; color:#f7f8ef; padding:9px 4%; }
+.preview-banner a { color:inherit; }
+.preview-clock { font-size:22px; letter-spacing:-.5px; }
+.preview-clock b { color:var(--text-dim); font-size:13px; margin-right:auto; letter-spacing:0; }
+@media(min-width:1100px) {
+  html:not(.theater) .explore.preview-selected:not(:has(#global-sec.hidden)) {
+    grid-template-columns:minmax(0,1fr) minmax(340px,32%); gap:18px; }
+  html:not(.theater) .explore.preview-selected #preview-focus { grid-column:2; grid-row:2; }
+}
