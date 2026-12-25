@@ -106,6 +106,48 @@ def test_fss_ignores_exceedance_in_invalid_cells():
 
 
 # --------------------------------------------------------------------------- #
+# 2b. neighborhood_brier_skill_score
+# --------------------------------------------------------------------------- #
+def test_nbss_hand_computed():
+    obs = np.zeros((4, 4), bool)
+    obs[0, 0] = True
+    valid = np.ones((4, 4), bool)
+    # n=1, exact hit -> 1; the same number of wet cells in the wrong place -> 1 - (2/16) / (1/16 * 15/16)
+    assert np.isclose(flood.neighborhood_brier_skill_score(obs, obs, valid, 1), 1.0)
+    wrong = np.roll(obs, 2, axis=1)
+    assert np.isclose(flood.neighborhood_brier_skill_score(wrong, obs, valid, 1), 1 - 2 / (15 / 16))
+    # a dry forecast has BS = 1/16: slightly worse than always forecasting the base rate
+    assert np.isclose(flood.neighborhood_brier_skill_score(~valid, obs, valid, 1), 1 - 16 / 15)
+    # n=3: the corner has a 2x2 window, so Pf there is 1/4, (0,1) and (1,0) 1/6, (1,1) 1/9
+    bs = ((1 - 1 / 4) ** 2 + 2 * (1 / 6) ** 2 + (1 / 9) ** 2) / 16
+    assert np.isclose(flood.neighborhood_brier_skill_score(obs, obs, valid, 3), 1 - bs / (15 / 256))
+
+
+def test_nbss_rewards_a_near_miss_over_a_far_miss():
+    obs = np.zeros((12, 12), bool)
+    obs[4:7, 4:7] = True
+    valid = np.ones((12, 12), bool)
+    near, far = np.roll(obs, 1, axis=1), np.roll(obs, 5, axis=1)
+    assert flood.neighborhood_brier_skill_score(near, obs, valid, 3) \
+        > flood.neighborhood_brier_skill_score(far, obs, valid, 3)
+
+
+def test_nbss_is_none_without_a_reference_and_ignores_invalid_cells():
+    valid = np.ones((5, 5), bool)
+    dry = np.zeros((5, 5), bool)
+    assert flood.neighborhood_brier_skill_score(valid, dry, valid, 3) is None      # base rate 0
+    assert flood.neighborhood_brier_skill_score(valid, valid, valid, 3) is None    # base rate 1
+    assert flood.neighborhood_brier_skill_score(valid, valid, dry, 3) is None      # no valid cell
+    obs = dry.copy()
+    obs[2:4, 2:4] = True
+    valid[0, 0] = False
+    fc = obs.copy()
+    fc[0, 0] = True
+    assert np.isclose(flood.neighborhood_brier_skill_score(fc, obs, valid, 3),
+                      flood.neighborhood_brier_skill_score(obs, obs, valid, 3))
+
+
+# --------------------------------------------------------------------------- #
 # 3. daily_totals_mm
 # --------------------------------------------------------------------------- #
 FILL = 9.96921e36

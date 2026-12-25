@@ -40,13 +40,16 @@ def _event(eid="flood000001", ndays=1, bbox=BBOX):
 
 # ------------------------------------------------------- synthetic lane parts ---
 def _track(event):
-    """A FloodTruth on the event's real domain, with flat 25 mm truth over a 20 mm threshold."""
+    """A FloodTruth on the event's real domain, with 25 mm truth over a 20 mm threshold and one dry
+    column (the Brier skill score needs both wet and dry cells)."""
     lats, lons, window = flood_lane.domain_for(event.bbox)
     vdays = flood_lane.verification_days(event)
     shape = (len(vdays), lats.size, lons.size)
+    truth = np.full(shape, 25.0, "float32")
+    truth[..., 0] = 0.0
     return flood_lane.FloodTruth(
         lat=lats, lon=lons, days=vdays, present=np.ones(len(vdays), bool),
-        truth=np.full(shape, 25.0, "float32"), thr=np.full(shape, 20.0, "float32"),
+        truth=truth, thr=np.full(shape, 20.0, "float32"),
         land=np.ones((lats.size, lons.size), bool), footprint=np.ones((lats.size, lons.size), bool),
         window=window, event_days=flood_lane.event_days(event))
 
@@ -64,8 +67,8 @@ def _plan(event, track):
 
 
 def make_reader(track, day_mm=25.0, gaps=(), errors=()):
-    """apcp server: four 6-h bins totalling ``day_mm`` over the whole domain (= exceedance
-    everywhere, forecast == truth). ``gaps`` / ``errors`` simulate store gaps / read failures."""
+    """apcp server: four 6-h bins totalling ``day_mm`` everywhere but the dry column
+    (forecast == truth). ``gaps`` / ``errors`` simulate store gaps / read failures."""
 
     def reader(model, init, leads, win, counter=None):
         if (model, init) in gaps:
@@ -74,6 +77,7 @@ def make_reader(track, day_mm=25.0, gaps=(), errors=()):
             raise RuntimeError("boom")
         fld = np.full((len(leads), track.lat.size, track.lon.size),
                       day_mm / 4.0 / 1000.0, "float32")
+        fld[..., 0] = 0.0
         return track.lat, track.lon, fld, 0
 
     return reader
@@ -152,7 +156,8 @@ def test_flood_truth_tag_is_pardig_and_is_not_cutoff_dependent():
 
 
 def test_flood_metric_direction_sets_are_wired():
-    assert {"ProbabilityOfDetection", "FractionsSkillScore", "FractionsSkillScore5"} \
+    assert {"ProbabilityOfDetection", "FractionsSkillScore", "FractionsSkillScore5",
+            "NeighborhoodBrierSkillScore", "NeighborhoodBrierSkillScore5"} \
         <= pipeline.HIGHER_IS_BETTER
     assert "CriticalSuccessIndex" in pipeline.HIGHER_IS_BETTER
     assert "FalseAlarmRatio" not in pipeline.HIGHER_IS_BETTER     # lower is better

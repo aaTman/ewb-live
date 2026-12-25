@@ -20,7 +20,9 @@ Metrics (one row per ``(event, model, init, verified day)``; D5 granularity)
 ----------------------------------------------------------------------------
 ``CriticalSuccessIndex`` / ``ProbabilityOfDetection`` / ``FalseAlarmRatio`` from the
 cell-day contingency of the daily exceedance; ``FractionsSkillScore`` (3x3 cells) and
-``FractionsSkillScore5`` (5x5) on the same exceedance fields; ``PrecipAreaBias`` (mm, signed,
+``FractionsSkillScore5`` (5x5) on the same exceedance fields; ``NeighborhoodBrierSkillScore`` (3x3) and
+``NeighborhoodBrierSkillScore5`` (5x5), the skill of the forecast's neighborhood
+probability against each cell's own 0/1 truth; ``PrecipAreaBias`` (mm, signed,
 footprint-mean of forecast minus truth of the day's total) and ``PeakPrecipError`` (mm,
 signed, footprint-max forecast minus footprint-max truth). The *footprint* is the event's
 own union exceedance mask (daily lane OR trailing-72 h lane, exactly the detection rule)
@@ -73,8 +75,9 @@ PRECIP_FAMILIES = ("GRAP_v100",)
 
 M_CSI, M_POD, M_FAR = "CriticalSuccessIndex", "ProbabilityOfDetection", "FalseAlarmRatio"
 M_FSS3, M_FSS5 = "FractionsSkillScore", "FractionsSkillScore5"
+M_NBSS3, M_NBSS5 = "NeighborhoodBrierSkillScore", "NeighborhoodBrierSkillScore5"
 M_BIAS, M_PEAK = "PrecipAreaBias", "PeakPrecipError"
-FLOOD_METRICS = (M_CSI, M_POD, M_FAR, M_FSS3, M_FSS5, M_BIAS, M_PEAK)
+FLOOD_METRICS = (M_CSI, M_POD, M_FAR, M_FSS3, M_FSS5, M_NBSS3, M_NBSS5, M_BIAS, M_PEAK)
 SIGNED_METRICS = (M_BIAS, M_PEAK)
 # <= 120 chars: pipeline.public_reason truncates published pair_status reasons there
 UNSUPPORTED_REASON = "no precipitation in the MLWP store: only the GraphCast family carries it (GraphCast only)"
@@ -109,6 +112,25 @@ def _box_sum(a: np.ndarray, n: int) -> np.ndarray:
     from scipy.ndimage import uniform_filter
 
     return uniform_filter(a.astype("float64"), size=n, mode="constant", cval=0.0) * (n * n)
+
+
+def neighborhood_brier_skill_score(fc_exc: np.ndarray, obs_exc: np.ndarray, valid: np.ndarray, n: int) -> float | None:
+    """Brier skill score of neighborhood probabilities (Schwartz & Sobash 2017).
+
+    The forecast probability of a cell is the fraction of valid cells in its ``n`` x ``n``
+    window that exceed the threshold. It is checked against what that one cell did (0 or 1),
+    where FSS compares two smoothed fields. The reference always forecasts the day's observed
+    rate ``r`` over the domain, so ``score = 1 - mean((Pf - O)^2) / (r (1 - r))``. 1 is perfect
+    and 0 matches the reference. There is no lower limit. ``None`` when the observed rate is
+    0 or 1, or when no cell is valid."""
+    if not valid.any():
+        return None
+    o = obs_exc[valid].astype("float64")
+    rate = float(o.mean())
+    if rate in (0.0, 1.0):
+        return None
+    pf = _box_sum(fc_exc & valid, n)[valid] / _box_sum(valid, n)[valid]
+    return 1.0 - float(((pf - o) ** 2).mean()) / (rate * (1.0 - rate))
 
 
 def fractions_skill_score(fc_exc: np.ndarray, obs_exc: np.ndarray, valid: np.ndarray, n: int) -> float | None:
@@ -147,6 +169,10 @@ def day_metrics(fc: np.ndarray, truth: np.ndarray, thr: np.ndarray, land: np.nda
     out = scores_from_counts(h, m, fa)
     for name, n in ((M_FSS3, 3), (M_FSS5, 5)):
         v = fractions_skill_score(fe, oe, valid, n)
+        if v is not None:
+            out[name] = v
+    for name, n in ((M_NBSS3, 3), (M_NBSS5, 5)):
+        v = neighborhood_brier_skill_score(fe, oe, valid, n)
         if v is not None:
             out[name] = v
     fp = footprint & fin
