@@ -45,6 +45,7 @@ LEADS = (24.0, 48.0, 72.0, 96.0, 120.0)
 # the lane's seven metrics, in the order the backend writes them
 FLOOD_LABELS = ("Critical success index", "Hit rate (POD)", "False alarm ratio",
                 "Fractions skill score (3x3)", "Fractions skill score (5x5)",
+                "Neighborhood Brier skill score (3x3)", "Neighborhood Brier skill score (5x5)",
                 "Area rain bias", "Peak rain error")
 
 # one synthetic flood event, shaped like the published flood lane (peak is the
@@ -75,6 +76,8 @@ def _flood_score_rows():
                     "FalseAlarmRatio": 0.28 * growth * (2.0 - scale),
                     "FractionsSkillScore": 0.61 / growth * scale,
                     "FractionsSkillScore5": 0.74 / growth * scale,
+                    "NeighborhoodBrierSkillScore": 0.42 / growth * scale,
+                    "NeighborhoodBrierSkillScore5": 0.48 / growth * scale,
                     # the signed pair: negative = forecast too dry (U+2212 test)
                     "PrecipAreaBias": -(2.5 + lead / 24.0) * scale,
                     "PeakPrecipError": -(9.0 + lead / 12.0) * scale}
@@ -229,7 +232,7 @@ def test_flood_header_truth_is_pardig(flood_page):
     assert pg._errs == [], pg._errs
 
 
-def test_all_seven_flood_metrics_are_labelled(flood_page):
+def test_all_flood_metrics_are_labelled(flood_page):
     pg = flood_page
     pg.get_by_role("button", name="more metrics").click()
     pg.wait_for_timeout(500)

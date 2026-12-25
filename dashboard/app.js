@@ -230,7 +230,9 @@ function floodLaneNote(etype, n) {
     + 'defined by the same product. '
     + 'Hit/miss is the daily exceedance of the event\u2019s own threshold (ERA5 wet-day p95, '
     + 'at least 20 mm/day) per land cell and day; CSI = hits/(hits+misses+false alarms); '
-    + 'FSS compares exceedance fractions in 3x3 / 5x5 cell neighbourhoods; area bias and '
+    + 'FSS compares exceedance fractions in 3x3 / 5x5 cell neighbourhoods; '
+    + 'the neighborhood Brier skill score checks the forecast fraction against each cell (1 = perfect, '
+    + '0 = no better than the day\u2019s average rate, no lower limit); area bias and '
     + 'peak error are forecast minus truth in mm over the event footprint (negative = '
     + 'forecast too dry); scores are conditional on a truth exceedance existing. '
     + 'No baseline model scores flood, so cells carry no skill colour. '
@@ -334,6 +336,8 @@ const FALLBACK_METRICS = {
   FalseAlarmRatio:                 { label: 'False alarm ratio', units: '', higher_is_better: false },
   FractionsSkillScore:             { label: 'Fractions skill score (3x3)', units: '', higher_is_better: true },
   FractionsSkillScore5:            { label: 'Fractions skill score (5x5)', units: '', higher_is_better: true },
+  NeighborhoodBrierSkillScore:     { label: 'Neighborhood Brier skill score (3x3)', units: '', higher_is_better: true },
+  NeighborhoodBrierSkillScore5:    { label: 'Neighborhood Brier skill score (5x5)', units: '', higher_is_better: true },
   PrecipAreaBias:                  { label: 'Area rain bias', units: 'mm', higher_is_better: false, dir: 'zero' },
   PeakPrecipError:                 { label: 'Peak rain error', units: 'mm', higher_is_better: false, dir: 'zero' },
 };
@@ -380,8 +384,9 @@ const RATE_METRICS = new Set(['TrackMiss', 'landfall_miss', 'BombDetected', 'Bom
    and the "tracked N of M samples" tooltip row never apply to them */
 const TRACKER_FREE_METRICS = new Set(['PeakDepthError', 'BombDetected', 'BombFalseAlarm']);
 const BINARY_METRICS = new Set(['csi', 'CriticalSuccessIndex', 'Accuracy', 'EarlySignal',
-  /* flood lane: the five 0..1 exceedance scores print at 2 decimals */
-  'ProbabilityOfDetection', 'FalseAlarmRatio', 'FractionsSkillScore', 'FractionsSkillScore5']);
+  /* flood lane: the exceedance scores print at 2 decimals */
+  'ProbabilityOfDetection', 'FalseAlarmRatio', 'FractionsSkillScore', 'FractionsSkillScore5',
+  'NeighborhoodBrierSkillScore', 'NeighborhoodBrierSkillScore5']);
 
 /* ------------------------------------------------------------------ */
 /* state                                                               */

@@ -137,7 +137,8 @@ HIGHER_IS_BETTER = {"CriticalSuccessIndex", "Accuracy", "EarlySignal",
                     "BombDetected",   # mlc lane: share of observed bombs the forecast reproduced
                     # flood lane (notes/scoring_design.md section 6): skill is meaningless
                     # without a baseline, but the direction must still be right
-                    "ProbabilityOfDetection", "FractionsSkillScore", "FractionsSkillScore5"}
+                    "ProbabilityOfDetection", "FractionsSkillScore", "FractionsSkillScore5",
+                    "NeighborhoodBrierSkillScore", "NeighborhoodBrierSkillScore5"}
 # science-review D6: a signed-error metric's cell mean is signed, so
 # lower-is-better on it can score LARGER |error| as positive skill
 # (aurora +82% heat duration). Skill suppressed; signed mean stays as `mean`.

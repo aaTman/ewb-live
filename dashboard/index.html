@@ -528,6 +528,9 @@
       and day: CSI = hits/(hits+misses+false alarms). <b>Hit rate (POD)</b> = hits/(hits+misses);
       <b>false alarm ratio</b> = false alarms/(hits+false alarms). Higher / lower is better,
       respectively.</li>
+      <li><b>Neighborhood Brier skill score (3x3, 5x5)</b> &mdash; treats the share of forecast cells over
+      the threshold in each window as a probability, and checks it against what that one cell did.
+      1 is perfect, 0 is no better than the day&rsquo;s average rate, and there is no lower limit.</li>
       <li><b>Fractions skill score (3x3, 5x5)</b> &mdash; compares exceedance fractions in 3x3 and
       5x5 cell neighbourhoods: pattern skill with a little spatial tolerance. Higher is better.</li>
       <li><b>Area rain bias</b> and <b>peak rain error</b> (mm, signed) &mdash; forecast minus truth
