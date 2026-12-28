@@ -33,6 +33,7 @@ the IFS-HRES-analysis fallback still covers days past the ARCO cutoff.
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import json
 import logging
 import os
@@ -50,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 MIRROR_VARS = ["2m_temperature", "specific_humidity", "u_component_of_wind",
                "v_component_of_wind"]
+LOCK_NAME = "era5_mirror.lock"  # held while a sync or a trim edits the mirror
 IVT_MIN_LEVEL = 300  # hPa; == AtmosphericRiverVariables.top_pressure_level
 BLOSC = numcodecs.blosc.Blosc(cname="zstd", clevel=5, shuffle=numcodecs.blosc.BITSHUFFLE)
 
@@ -120,7 +122,15 @@ def mirror_covers(start: dt.datetime, end: dt.datetime) -> bool:
     return all(_time_available(man, t) for t in grid_times(start, end))
 
 
-def ensure_mirror(
+def ensure_mirror(**kwargs: object) -> dict:
+    """Run ``sync_mirror`` while holding the mirror lock, so no trim runs beside it."""
+    mirror_path().parent.mkdir(parents=True, exist_ok=True)
+    with open(mirror_path().parent / LOCK_NAME, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return sync_mirror(**kwargs)
+
+
+def sync_mirror(
     *,
     end: dt.datetime,
     days: int = 90,

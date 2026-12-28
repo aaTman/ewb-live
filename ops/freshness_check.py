@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -38,6 +39,8 @@ from pathlib import Path
 UNIT = "ewb-live-pipeline.service"
 REPO = Path(__file__).resolve().parent.parent
 LOG = REPO / "logs" / "freshness.log"
+#: below the cleanup's 100 GB floor, so this means cleanup is not keeping up
+MIN_FREE_BYTES = 80 * 10**9
 
 
 def _log(msg: str) -> None:
@@ -82,6 +85,15 @@ def _restart(reason: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    free = shutil.disk_usage(REPO).free
+    if free < MIN_FREE_BYTES:
+        _log(f"ALERT disk has {free / 1e9:.0f} GB free (want {MIN_FREE_BYTES / 1e9:.0f})")
+    rc = check_pipeline(argv)
+    return rc or (2 if free < MIN_FREE_BYTES else 0)
+
+
+def check_pipeline(argv: list[str] | None = None) -> int:
+    """Restart the scoring unit when it is active but no longer making progress."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--results", default=str(REPO / "data" / "results"))
     ap.add_argument("--hb-max-min", type=float, default=90.0,

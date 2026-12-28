@@ -56,6 +56,8 @@ def cycle(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict:
     monkeypatch.setattr(weekly, "_augment_meta", lambda week, now: None)
     monkeypatch.setattr(weekly, "snapshot", lambda week: tmp_path)
     monkeypatch.setattr(weekly, "results_store_finish", store_finish)
+    calls["free_gb"] = 500
+    monkeypatch.setattr(weekly, "free_bytes", lambda path: calls["free_gb"] * 10**9)
     return calls
 
 
@@ -108,3 +110,11 @@ def test_results_store_is_not_published_when_the_final_gate_fails(cycle: dict) -
     cycle["leak_at"] = "post-publish"
     assert weekly.run() == 1
     assert "results_store" not in cycle["order"]
+
+
+def test_low_disk_stops_the_run_before_any_work(cycle: dict) -> None:
+    """2026-12-21: the run scored for hours, then died on a full disk and published nothing."""
+    cycle["free_gb"] = 20
+    assert weekly.run() == 1
+    assert cycle["pipeline"] == 0
+    assert "20 GB free" in status()["error"]

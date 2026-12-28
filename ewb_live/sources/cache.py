@@ -4,7 +4,7 @@ The dashboard refreshes on a weekly cadence (SPEC section 5): each refresh
 materialises a week of new inits under ``data/cache/subsets/<model>/<init>/``
 and old inits fall out of the 90-day scoring window. To keep the cache bounded
 we evict subset entries whose *initialisation time* is older than
-``MAX_AGE_DAYS`` (default 120 days = 90-day window + scoring overlap).
+``MAX_AGE_DAYS`` (115 days = 90-day window + event start before it + 10-day lead).
 
 The init timestamp is encoded in the directory name (``YYYYmmddHHZ``), so
 eviction never depends on mtime (zarr writes touch mtimes).
@@ -25,7 +25,7 @@ import shutil
 
 from ._net import CACHE_ROOT
 
-MAX_AGE_DAYS = 120
+MAX_AGE_DAYS = 115
 _SUBSET_ROOT = os.path.join(CACHE_ROOT, "subsets")
 _MARKER = os.path.join(CACHE_ROOT, ".last_prune")
 _INIT_DIR = re.compile(r"^(\d{10})Z$")

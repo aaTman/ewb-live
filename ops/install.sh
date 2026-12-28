@@ -11,6 +11,7 @@
 #   /etc/systemd/system/ewb-live-store.timer      (daily 05:30 UTC, Persistent)
 #   /etc/systemd/system/ewb-live-viz.service      (oneshot: per-event map catch-up)
 #   /etc/systemd/system/ewb-live-viz.timer        (daily 06:30 UTC, Persistent)
+#   /etc/systemd/system/ewb-live-retention.timer  (daily 06:00 UTC: cache cleanup)
 #
 #   ops/install.sh            install + start (must be root on host 'ewb')
 #   ops/install.sh --status   show what is currently running
@@ -28,7 +29,8 @@ UNITS=(ewb-live-web.service ewb-live-weekly.service ewb-live-weekly.timer
        ewb-live-store.service ewb-live-store.timer
        ewb-live-viz.service ewb-live-viz.timer
        ewb-live-pipeline.service ewb-live-memguard.service
-       ewb-live-freshness.service ewb-live-freshness.timer)
+       ewb-live-freshness.service ewb-live-freshness.timer
+       ewb-live-retention.service ewb-live-retention.timer)
 
 require_ewb_root() {
   if [ "$(whoami)" != root ] || [ "$(hostname)" != ewb ]; then
@@ -72,6 +74,7 @@ install_units() {
   systemctl enable --now ewb-live-memguard.service
   systemctl disable ewb-live-pipeline.service 2>/dev/null || true
   systemctl enable --now ewb-live-freshness.timer
+  systemctl enable --now ewb-live-retention.timer
   echo
   systemctl --no-pager --full status ewb-live-web.service | head -5 || true
   systemctl --no-pager list-timers 'ewb-live-weekly*' || true
