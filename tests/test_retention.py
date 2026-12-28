@@ -140,14 +140,10 @@ def test_freshness_check_alerts_on_low_disk(tmp_path: Path, monkeypatch: pytest.
     assert check.main([]) == 0
 
 
-def test_dry_run_floor_counts_what_age_pruning_would_free(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_dry_run_floor_counts_what_age_pruning_would_free(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     subset(tmp_path, "2020010100")
     kept = subset(tmp_path, "2099010100")
     fake_disk(monkeypatch, tmp_path, capacity=2 * 8192)  # full; one aged entry frees enough
     monkeypatch.setattr(retention, "FREE_FLOOR_BYTES", 8192)
-    with caplog.at_level("INFO"):
-        retention.run(tmp_path, dry_run=True)
-    assert "1 old entries, 0 ERA5 times, 0 entries for free space" in caplog.text
+    assert retention.run(tmp_path, dry_run=True) == {"old": 1, "era5_times": 0, "crowded": 0}
     assert kept.exists()

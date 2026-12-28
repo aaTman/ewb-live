@@ -120,10 +120,10 @@ def trim_truth(cache_root: Path, keep_days: int, now: dt.datetime, dry_run: bool
     return old
 
 
-def run(cache_root: Path, dry_run: bool = False) -> None:
-    """Apply all three steps and log what each removed."""
+def run(cache_root: Path, dry_run: bool = False) -> dict[str, int]:
+    """Apply all three steps; log and return how much each removed."""
     if not cache_root.is_dir():
-        return
+        return {}
     now = dt.datetime.now(dt.UTC).replace(tzinfo=None)
     aged = prune_old(cache_root, KEEP_DAYS, now, dry_run)
     times = trim_truth(cache_root, KEEP_DAYS, now, dry_run)
@@ -136,6 +136,7 @@ def run(cache_root: Path, dry_run: bool = False) -> None:
         len(crowded),
         shutil.disk_usage(cache_root).free / 1e9,
     )
+    return {"old": len(aged), "era5_times": len(times), "crowded": len(crowded)}
 
 
 def main(argv: list[str] | None = None) -> int:
