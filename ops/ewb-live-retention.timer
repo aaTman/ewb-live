@@ -1,0 +1,10 @@
+[Unit]
+Description=EWB Live cache cleanup daily timer (06:00 UTC, before the Monday weekly)
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 UTC
+Persistent=true
+Unit=ewb-live-retention.service
+
+[Install]
+WantedBy=__WANTED_BY__

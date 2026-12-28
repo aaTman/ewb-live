@@ -348,6 +348,15 @@ needs the same init-time eviction before it passes 120 d (about 15 GB/month of g
 mirror (`truth/era5.zarr`, 51 GB for 116 days, ~3 GB/week) only grows forward and is the one unbounded
 cache; trimming it means rewriting the time axis (rolling rebuild), designed in phase 3.
 
+**Cache cleanup (owner approved deletion 2026-12-28, after a full disk took the site down).**
+`ewb_live/retention.py` runs daily at 06:00 UTC and at the start of every weekly run. It removes
+`subsets` and `fc_parts` entries with an init older than 115 days and drops ERA5 mirror points of the
+same age (manifest first, then chunk files; the time axis stays, so no rewrite is needed). If less than
+100 GB is then free, it removes the forecast entries used longest ago, never one used in the last 48 h.
+The weekly refuses to start under 60 GB free, and `ops/freshness_check.py` logs an ALERT and fails
+under 80 GB. All removed data can be fetched again. This replaces the "report only" and "unbounded
+mirror" notes above.
+
 **Phases.** (1) store module + spec + tests [this change]; (2) dual-write: the collector commits each
 event to the store while the existing files are still written, parity-checked; cache retention report;
 (3) `serve.py` materialises the unchanged `/data/results/*` URL contract from the store, live banner,

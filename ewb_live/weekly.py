@@ -31,6 +31,8 @@ logger = logging.getLogger("ewb_live.weekly")
 RESULTS = Path("data/results")
 HISTORY = RESULTS / "history"
 LOGS = Path("logs")
+#: a full run writes tens of GB; refuse to start with less
+MIN_FREE_BYTES = 60 * 10**9
 #: run-status flag file for monitors; outside the served tree (data/results is public)
 STATUS = Path(os.environ.get("EWB_LIVE_WEEKLY_STATUS", "data/weekly_status.json"))
 #: exit code of a run that published but had a degraded step (e.g. the store update)
@@ -74,6 +76,26 @@ def write_status(doc: dict, **fields: object) -> dict:
     except OSError as exc:
         logger.warning("weekly status write failed: %s", exc)
     return doc
+
+
+# ------------------------------------------------------------- step 0 -------
+
+def free_bytes(path: Path) -> int:
+    """Free space on the disk that holds ``path``."""
+    return shutil.disk_usage(path).free
+
+
+def preflight() -> None:
+    """Clean the caches, then fail early when the disk cannot hold a run."""
+    try:
+        from ewb_live import retention
+
+        retention.run(Path(os.environ.get("EWB_LIVE_CACHE", "data/cache")))
+    except Exception as exc:  # noqa: BLE001 (the space check below still decides)
+        logger.warning("cache retention failed: %s", exc)
+    free = free_bytes(Path("."))
+    if free < MIN_FREE_BYTES:
+        raise RuntimeError(f"only {free // 10**9} GB free; the weekly needs {MIN_FREE_BYTES // 10**9} GB")
 
 
 # ------------------------------------------------------------- step 1 -------
@@ -214,6 +236,8 @@ def run(days: int = 90, jobs: int = 2, models: list[str] | None = None) -> int:
               "exit_code": None, "finished": None}
     write_status(status)
     try:
+        write_status(status, step="preflight")
+        preflight()
         rc = run_cycle(status, week, now, days, jobs, models)
     except Exception as exc:  # noqa: BLE001 (SPEC: non-zero exit on failure)
         logger.exception("weekly run failed")

@@ -66,6 +66,8 @@ def fc(tmp_path):
     spec.loader.exec_module(mod)
     # keep the restart-path tests out of the real logs/freshness.log
     mod.LOG = tmp_path / "freshness.log"
+    # these tests are about restarts, so the host's real free space must not matter
+    mod.MIN_FREE_BYTES = 0
     return mod
 
 

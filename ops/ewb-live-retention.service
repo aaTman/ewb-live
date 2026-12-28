@@ -1,0 +1,9 @@
+[Unit]
+Description=EWB Live cache cleanup (ewb_live.retention, SPEC §6)
+
+[Service]
+Type=oneshot
+WorkingDirectory=__REPO__
+ExecStart=__REPO__/.venv/bin/python -m ewb_live.retention
+StandardOutput=append:__REPO__/logs/retention.log
+StandardError=append:__REPO__/logs/retention.log
